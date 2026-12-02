@@ -5,12 +5,23 @@ from datetime import datetime
 import uuid
 from database import db
 from sqlalchemy import text
+from fastapi import Header
+from pydantic import Field
+from decimal import Decimal
+from auth import get_current_user, get_user_age
 
+class ExpectedItem(BaseModel):
+    kind: str
+    id: int
+    name: str
+    price: float
 
 class OrderCreate(BaseModel):
-    user_id: int
+    user_id: Optional[int] = None
     table_number: int
-    dish_ids: List[int]
+    dish_ids: List[int] = Field(default_factory=list)
+    bar_item_ids: List[int] = Field(default_factory=list)
+    expected_items: Optional[List[ExpectedItem]] = None
 
 
 class PaymentRequest(BaseModel):
@@ -88,117 +99,293 @@ async def check_inventory(dish_ids: str):
 
 
 @orders_router.post("/", summary="Создать заказ")
-async def create_order(order: OrderCreate):
-    if not _table_exists('users'):
-        raise HTTPException(500, "Таблица users не найдена в БД")
+async def create_order(
+    order: OrderCreate,
+    authorization: Optional[str] = Header(default=None)
+):
+    dish_ids = order.dish_ids
+    bar_ids = order.bar_item_ids
+    all_ids = dish_ids + bar_ids
 
-    with db.engine.connect() as conn:
-        if _column_exists('users', 'birth_date'):
-            user_result = conn.execute(
-                text("SELECT id, birth_date FROM users WHERE id = :user_id"),
-                {"user_id": order.user_id}
-            )
-        else:
-            user_result = conn.execute(
-                text("SELECT id FROM users WHERE id = :user_id"),
-                {"user_id": order.user_id}
-            )
+    if not all_ids:
+        raise HTTPException(400, "Корзина пуста")
 
-        user = user_result.fetchone()
-        if not user:
-            raise HTTPException(404, "Пользователь не найден")
+    if len(all_ids) > 100:
+        raise HTTPException(400, "Слишком много позиций")
+
+    if any(item_id <= 0 for item_id in all_ids):
+        raise HTTPException(400, "Некорректный ID позиции")
+
+    current_user = None
+
+    if authorization is not None:
+        scheme, _, token = authorization.partition(" ")
+
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(401, "Некорректный токен")
+
+        current_user = await get_current_user(token)
+
+    elif order.user_id is not None:
+        raise HTTPException(401, "Необходима авторизация")
+
+    expected = {
+        (item.kind, item.id): item
+        for item in (order.expected_items or [])
+    }
+
+    def check_price(kind, item):
+        price = Decimal(str(item.price))
+
+        if not price.is_finite() or price < 0:
+            raise HTTPException(400, "Некорректная цена")
+
+        if order.expected_items is not None:
+            saved = expected.get((kind, item.id))
+
+            if (
+                saved is None
+                or saved.name != item.name
+                or Decimal(str(saved.price)) != price
+            ):
+                raise HTTPException(
+                    409,
+                    f"Меню изменилось: {item.name}. "
+                    "Обновите меню и корзину"
+                )
+
+        return price
+
+    def insert_with_id(conn, query, params):
+        if conn.dialect.name == "postgresql":
+            return conn.execute(
+                text(query + " RETURNING id"),
+                params
+            ).scalar_one()
+
+        result = conn.execute(text(query), params)
+        return result.lastrowid
+
+    with db.engine.begin() as conn:
+
+        table = conn.execute(
+            text("""
+                SELECT id FROM tables
+                WHERE table_number = :number
+            """),
+            {"number": order.table_number}
+        ).fetchone()
+
+        if not table:
+            raise HTTPException(404, "Столик не найден")
 
         user_age = None
-        if hasattr(user, 'birth_date') and user.birth_date:
-            try:
-                from datetime import date
-                birth_date = datetime.strptime(user.birth_date, "%Y-%m-%d").date()
-                today = date.today()
-                user_age = today.year - birth_date.year - (
-                            (today.month, today.day) < (birth_date.month, birth_date.day))
-            except:
-                user_age = None
 
-        total_price = 0.0
-        for dish_id in order.dish_ids:
-            if _table_exists('dish_tag_map') and _table_exists('dish_tags'):
-                dish_query = """
-                    SELECT d.id, d.name, d.price, d.is_available, 
-                           GROUP_CONCAT(DISTINCT dt.name) as tags
-                    FROM dishes d
-                    LEFT JOIN dish_tag_map dtm ON d.id = dtm.dish_id
-                    LEFT JOIN dish_tags dt ON dtm.tag_id = dt.id
-                    WHERE d.id = :dish_id
+        if current_user is not None:
+            user_id = int(current_user["user_id"])
+
+            if (
+                order.user_id is not None
+                and order.user_id != user_id
+            ):
+                raise HTTPException(403, "Чужой аккаунт")
+
+            user = conn.execute(
+                text("""
+                    SELECT id, login, birth_date
+                    FROM users
+                    WHERE id = :id
+                """),
+                {"id": user_id}
+            ).fetchone()
+
+            if not user or user.login != current_user["email"]:
+                raise HTTPException(401, "Пользователь не найден")
+
+            if user.birth_date:
+                user_age = get_user_age(
+                    str(user.birth_date)
+                )
+
+        else:
+            guest_login = "guest_" + uuid.uuid4().hex
+
+            user_id = insert_with_id(
+                conn,
                 """
-            else:
-                dish_query = "SELECT id, name, price, is_available FROM dishes WHERE id = :dish_id"
+                INSERT INTO users (login, password_hash)
+                VALUES (:login, NULL)
+                """,
+                {"login": guest_login}
+            )
 
-            dish_result = conn.execute(text(dish_query), {"dish_id": dish_id})
-            dish = dish_result.fetchone()
+        total_price = Decimal("0.00")
+
+        # Проверяем обычные блюда
+
+        for dish_id in dish_ids:
+            dish = conn.execute(
+                text("""
+                    SELECT id, name, price, is_available
+                    FROM dishes
+                    WHERE id = :id
+                """),
+                {"id": dish_id}
+            ).fetchone()
 
             if not dish:
-                raise HTTPException(404, f"Блюдо {dish_id} не найдено")
+                raise HTTPException(
+                    404, f"Блюдо {dish_id} не найдено"
+                )
 
-            is_available = getattr(dish, 'is_available', 1)
-            if is_available == 0:
-                raise HTTPException(400, f"Блюдо '{dish.name}' временно недоступно")
+            if not dish.is_available:
+                raise HTTPException(
+                    400, f"{dish.name} недоступно"
+                )
 
-            if hasattr(dish, 'tags') and dish.tags and 'алкоголь' in dish.tags.lower():
-                if user_age and user_age < 18:
+            if (
+                _table_exists("dish_tag_map")
+                and _table_exists("dish_tags")
+            ):
+                tags = conn.execute(
+                    text("""
+                        SELECT dt.name
+                        FROM dish_tag_map dm
+                        JOIN dish_tags dt
+                          ON dm.tag_id = dt.id
+                        WHERE dm.dish_id = :id
+                    """),
+                    {"id": dish_id}
+                ).scalars().all()
+
+                alcoholic = any(
+                    "алкоголь" in str(tag).casefold()
+                    for tag in tags
+                )
+
+                if alcoholic and (
+                    user_age is None or user_age < 18
+                ):
                     raise HTTPException(
-                        status_code=403,
-                        detail=f"Алкогольное блюдо '{dish.name}' запрещено несовершеннолетним"
+                        403, "Возрастное ограничение 18+"
                     )
 
-            total_price += float(dish.price)
+            total_price += check_price("dish", dish)
 
-        order_id = str(uuid.uuid4())[:8]
-        current_time = datetime.now().isoformat()
+        # Проверяем напитки из бара
 
-        if _column_exists('orders', 'status'):
-            status_val = 'В обработке'
-        else:
-            status_val = 'новый'
+        for bar_id in bar_ids:
+            drink = conn.execute(
+                text("""
+                    SELECT id, name, price,
+                           is_available, is_alcoholic
+                    FROM bar_items
+                    WHERE id = :id
+                """),
+                {"id": bar_id}
+            ).fetchone()
 
-        order_result = conn.execute(
-            text("""
-                INSERT INTO orders (user_id, table_number, created_at, status, total_price)
-                VALUES (:user_id, :table_number, :created_at, :status, :total_price)
-            """),
+            if not drink:
+                raise HTTPException(
+                    404, f"Напиток {bar_id} не найден"
+                )
+
+            if not drink.is_available:
+                raise HTTPException(
+                    400, f"{drink.name} недоступен"
+                )
+
+            if drink.is_alcoholic is None:
+                raise HTTPException(
+                    400, "Не указан тип напитка"
+                )
+
+            if drink.is_alcoholic and (
+                user_age is None or user_age < 18
+            ):
+                raise HTTPException(
+                    403,
+                    "Для заказа алкоголя необходим "
+                    "аккаунт с подтвержденным возрастом 18+"
+                )
+
+            total_price += check_price("bar", drink)
+
+        # Создаём общий заказ
+
+        status_val = "В обработке"
+
+        order_db_id = insert_with_id(
+            conn,
+            """
+            INSERT INTO orders (
+                user_id,
+                table_number,
+                created_at,
+                status,
+                total_price
+            )
+            VALUES (
+                :user_id,
+                :table_number,
+                :created_at,
+                :status,
+                :total_price
+            )
+            """,
             {
-                "user_id": order.user_id,
+                "user_id": user_id,
                 "table_number": order.table_number,
-                "created_at": current_time,
+                "created_at": datetime.now(),
                 "status": status_val,
-                "total_price": total_price
+                "total_price": float(total_price)
             }
         )
 
-        order_db_id = order_result.lastrowid
+        # Записываем блюда
 
-        if _table_exists('order_items'):
-            for dish_id in order.dish_ids:
-                conn.execute(
-                    text("""
-                        INSERT INTO order_items (order_id, dish_id)
-                        VALUES (:order_id, :dish_id)
-                    """),
-                    {
-                        "order_id": order_db_id,
-                        "dish_id": dish_id
-                    }
-                )
+        for dish_id in dish_ids:
+            conn.execute(
+                text("""
+                    INSERT INTO order_items (
+                        order_id,
+                        dish_id,
+                        bar_item_id
+                    )
+                    VALUES (:order_id, :dish_id, NULL)
+                """),
+                {
+                    "order_id": order_db_id,
+                    "dish_id": dish_id
+                }
+            )
 
-        conn.commit()
+        # Записываем напитки
+
+        for bar_id in bar_ids:
+            conn.execute(
+                text("""
+                    INSERT INTO order_items (
+                        order_id,
+                        dish_id,
+                        bar_item_id
+                    )
+                    VALUES (:order_id, NULL, :bar_id)
+                """),
+                {
+                    "order_id": order_db_id,
+                    "bar_id": bar_id
+                }
+            )
 
         return {
-            "order_id": order_id,
+            "success": True,
+            "order_id": str(order_db_id),
             "db_order_id": order_db_id,
             "status": status_val,
-            "total_price": total_price,
+            "total_price": float(total_price),
             "message": "Заказ создан успешно"
         }
-
 
 @orders_router.get("/bar-menu", summary="Меню бара")
 async def bar_menu(user_id: int):
