@@ -4,3 +4,7 @@
 Обычный пользователь (пример)	test@example.com testpass123
 
 http://127.0.0.1:8000
+
+
+cd C:\tools\xtunnel
+.\xtunnel.exe http 8000

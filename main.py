@@ -21,6 +21,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
 from starlette.middleware.cors import CORSMiddleware
+from onec_service import onec_router
+from integration_service import integration_router
 
 from admin import admin_router
 from auth import auth_router
@@ -47,17 +49,22 @@ else:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+from fastapi.openapi.docs import get_swagger_ui_html
+
 app = FastAPI(
     title="Restaurant API",
     description="API for restaurant service",
+    docs_url=None,
 )
 
-from fastapi.responses import HTMLResponse
-@app.get("/admin.html")
-async def get_admin_html():
-    with open("admin.html", "r", encoding="utf-8") as f:
-        return HTMLResponse(content=f.read())
-
+@app.get("/docs", include_in_schema=False)
+async def custom_swagger_ui():
+    return get_swagger_ui_html(
+        openapi_url=app.openapi_url,
+        title="Restaurant API",
+        swagger_js_url="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js",
+        swagger_css_url="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css",
+    )
 class GigaChatClient:
     def __init__(self, credentials: str):
         self.credentials = credentials
@@ -108,6 +115,8 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(menu_router)
 app.include_router(mobile_router)
+app.include_router(onec_router)
+app.include_router(integration_router)
 app.include_router(orders_router)
 app.include_router(payments_router)
 app.include_router(reviews_router)
