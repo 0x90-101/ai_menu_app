@@ -1,4 +1,5 @@
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict
 
@@ -16,12 +17,11 @@ from database import db
 dotenv_path = (
         find_dotenv(usecwd=True)
         or find_dotenv("env", usecwd=True)
-        or find_dotenv("env.example", usecwd=True)
 )
 if dotenv_path:
     load_dotenv(dotenv_path)
 
-SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-change-me")
+SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(48)
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 

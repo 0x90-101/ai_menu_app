@@ -23,10 +23,59 @@
     button:hover { background: #0056b3; }
     .login-form { max-width: 320px; margin: 60px auto; padding: 24px; background: white; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
     .hidden { display: none; }
+  
+    body{background:#f6f5ee;color:#153e34;padding:clamp(10px,3vw,42px)}
+    .container{max-width:1220px}
+    header{background:#133f34;color:#fff;padding:22px;border-radius:22px;gap:18px;flex-wrap:wrap}
+    header h1{font: 26px Georgia,serif}
+    nav{display:flex;flex-wrap:wrap;gap:6px}
+    nav a{color:white;border:1px solid #ffffff36;border-radius:20px;padding:8px 14px;margin:0;font-size:14px}
+    nav a:hover,nav a.active{background:#ffda74;color:#193e35;text-decoration:none}
+    .card,.login-form{border-radius:20px;box-shadow:0 6px 26px #18372a0c;border:1px solid #dde5da;padding:22px;overflow:auto}
+    .login-form{max-width:410px;border-top:6px solid #205844}
+    button{background:#195341;border-radius:12px;padding:10px 14px}
+    button:hover{background:#32755c}
+    input,select{border-radius:10px;padding:10px;border-color:#cddbd1;max-width:100%}
+    th,td{padding:14px 10px;border-color:#e4ebe4}
+    th{background:#edf3ed;color:#386251;font-size:13px}
+    tbody tr:hover{background:#faf9ef}
+    .filters{display:flex;flex-wrap:wrap;align-items:center;margin:15px 0;gap:8px}
+    .filters input{flex:1;min-width:170px}
+    .filters strong{background:#edf4e9;padding:9px 14px;border-radius:20px}
+    .recipe{display:block;color:#567065;max-width:360px;line-height:1.55;margin-top:5px}
   </style>
-</head>
+<style>
+body{--paper:white;--ink:#153e34;--muted:#567065;--track:#e6eee8;--accent:#21795b}
+body.night{color-scheme:dark;--paper:#182b28;--ink:#f2f4e9;--muted:#a9c5b9;--track:#314641;--accent:#72d7ac;background:#0d1917;color:var(--ink)}
+.night :is(.card,.login-form,form,table,td,input,textarea,select,dialog){background:var(--paper)!important;color:var(--ink)!important;border-color:var(--track)}
+.night :is(th,.filters strong,tr:hover td){background:var(--track)!important;color:var(--ink)}
+.night .recipe,.note{color:var(--muted)}
+#switcher{display:block;margin:0 auto 12px;border:1px solid var(--track);background:var(--paper);color:var(--ink)}
+.metrics,.plots,.reporthead{display:flex;gap:14px;flex-wrap:wrap}
+.reporthead{align-items:center;justify-content:space-between;margin:16px 0}
+.metrics article,.plots section{flex:1;min-width:min(100%,240px);padding:22px;border-radius:20px;background:var(--paper);border:1px solid var(--track)}
+.metrics article:first-child{background:#ffda74;color:#193e35}
+.metrics b{display:block;font-size:clamp(22px,3vw,34px);margin-top:8px;font-variant-numeric:tabular-nums}
+.plots{margin:16px 0}.plots section:first-child{flex:1.55}
+.bars{display:flex;height:216px;align-items:end;gap:4px;border-bottom:1px solid var(--track);margin:18px 0 6px}
+.bars i{flex:1;min-width:0;background:var(--accent);border-radius:5px 5px 0 0;cursor:pointer}
+.bars i:hover,.bars i:focus{background:#e5a528}
+.between{display:flex;justify-content:space-between;gap:10px;font-size:14px}
+.rail{margin:5px 0 12px;background:var(--track);border-radius:8px}
+.rail div{height:7px;background:var(--accent);border-radius:8px}
+</style></head>
 <body>
-  <div id="root"></div>
+  <button id="switcher"></button>
+<script>
+const sw=document.getElementById('switcher');
+function applyMode(night){
+ document.body.classList.toggle('night',night);
+ sw.textContent=night?'☀ Светлая тема':'☾ Тёмная тема';
+}
+applyMode(localStorage.getItem('theme')==='dark');
+sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);localStorage.setItem('theme',n?'dark':'light')};
+</script>
+<div id="root"></div>
 
   <script type="text/babel">
   const API_BASE = '';
@@ -99,6 +148,7 @@
     switch (userRole) {
       case 'superuser':
         return [
+          { id: 'analytics', name: 'Аналитика' },
           { id: 'dishes', name: 'Блюда' },
           { id: 'users', name: 'Пользователи' },
           { id: 'admin-users', name: 'Админ-аккаунты' },
@@ -141,6 +191,7 @@
       case 'dishes': return <DishesTab />;
       case 'users': return <UsersTab />;
       case 'admin-users': return <AdminUsersTab />;
+      case 'analytics': return <Analytics />;
       case 'orders': return <OrdersTab />;
       case 'stock': return <StockTab />;
       case 'ingredients': return <IngredientsTab />;
@@ -160,7 +211,7 @@
     <div className="container">
       <header>
         <div style={{ display: 'flex', alignItems: 'center' }}>
-          <h1>Панель управления ({roleLabel})</h1>
+          <h1>Меню • {roleLabel}</h1>
           <button
             onClick={() => {
               localStorage.removeItem('admin_token');
@@ -184,7 +235,7 @@
         <nav>
           {tabs.map(tab => (
             <a
-              key={tab.id}
+              key={tab.id} className={activeTab === tab.id ? "active" : ""}
               href="#"
               onClick={e => { e.preventDefault(); setActiveTab(tab.id); }}
             >
@@ -204,7 +255,46 @@
 //======================================TABS===================================
 //======================================TABS===================================
 
+function Analytics(){
+ const [days,period]=React.useState(7);
+ const [rev,refresh]=React.useState(0);
+ const [data,set]=React.useState(null);
+ const [error,fail]=React.useState('');
+ const [focus,pick]=React.useState(null);
+ React.useEffect(()=>{
+   let active=true;set(null);fail('');pick(null);
+   fetch('/admin/analytics?days='+days,{cache:'no-store',headers:{Authorization:'Bearer '+localStorage.getItem('admin_token')}})
+   .then(r=>{if(!r.ok)throw Error(r.status===401?'Выйдите и войдите в админку заново.':'Ошибка отчёта '+r.status);return r.json()})
+   .then(v=>{if(active)set(v)}).catch(e=>{if(active)fail(e.message)});
+   return ()=>{active=false};
+ },[days,rev]);
+ const daily=data?.daily||[], top=data?.top||[];
+ const sum=daily.reduce((a,b)=>a+b.sales,0), orders=daily.reduce((a,b)=>a+b.orders,0);
+ const max=Math.max(1,...daily.map(d=>d.sales));
+ const rub=n=>n.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+ const date=d=>d.split('-').reverse().join('.');
+ const chosen=focus||daily[daily.length-1];
+ return <div>
+ <div className="reporthead"><h2>Продажи ресторана</h2><div>
+ <select aria-label="Период" value={days} onChange={e=>period(Number(e.target.value))}>
+ <option value="1">Сегодня</option><option value="7">7 дней</option><option value="30">30 дней</option></select>
+ <button onClick={()=>refresh(rev+1)}>Обновить</button></div></div>
+ {!data?<div className="card">{error||'Загружаем заказы…'}</div>:<>
+ <div className="metrics"><article>Выручка<b>{rub(sum)}</b></article><article>Оплачено заказов<b>{orders}</b></article><article>Средний чек<b>{orders?rub(sum/orders):'—'}</b></article></div>
+ <div className="plots"><section><h3>Выручка по дням</h3>
+ <p className="note">{date(chosen.date)} · {rub(chosen.sales)} · заказов {chosen.orders}</p>
+ <div className="bars">{daily.map(d=><i key={d.date} tabIndex={0} role="img" aria-label={date(d.date)+' '+rub(d.sales)} title={date(d.date)+' '+rub(d.sales)} onFocus={()=>pick(d)} onClick={()=>pick(d)} onMouseEnter={()=>pick(d)} style={{height:Math.max(3,210*d.sales/max),opacity:d.sales?1:0.22}}/>)}</div>
+ <div className="between"><span>{date(daily[0].date)}</span><span>{date(daily[daily.length-1].date)}</span></div>
+ </section><section><h3>Популярные блюда</h3><p className="note" style={{marginBottom:20}}>Порций за период</p>
+ {top.map((d,i)=><div key={i}><div className="between"><span>{d.name}</span><b>{d.count}</b></div><div className="rail"><div style={{width:(100*d.count/top[0].count)+'%'}}/></div></div>)}
+ {!top.length&&<p>Пока нет оплаченных блюд за этот период.</p>}</section></div>
+ <p className="note">Заказы со статусом «Оплачен» по дате создания. Напитки включены в выручку. Рейтинг учитывает только блюда.</p>
+ </>}</div>
+}
+
 const DishesTab = () => {
+  const [query,setQuery] = React.useState('');
+  const [stock,setStock] = React.useState('all');
   const [dishes, setDishes] = React.useState([]);
   const [categories, setCategories] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
@@ -278,6 +368,9 @@ const DishesTab = () => {
     setShowForm(true);
   };
 
+  const visible = dishes.filter(d =>
+    [d.name,d.description].join(' ').toLowerCase().includes(query.trim().toLowerCase()) &&
+    (stock==='all' || Boolean(d.is_available)===(stock==='on')));
   if (loading) return <div className="card">Загрузка блюд и категорий...</div>;
   if (error) return <div className="card" style={{ color: 'red' }}>{error}</div>;
 
@@ -300,6 +393,14 @@ const DishesTab = () => {
         />
       )}
 
+      <div className="filters">
+        <strong>В продаже {dishes.filter(d=>d.is_available).length} из {dishes.length}</strong>
+        <input type="search" placeholder="Поиск по названию или составу" value={query} onChange={e=>setQuery(e.target.value)}/>
+        <select value={stock} onChange={e=>setStock(e.target.value)}>
+          <option value="all">Все блюда</option><option value="on">В продаже</option><option value="off">Стоп-лист</option>
+        </select>
+        <small>Найдено {visible.length}</small>
+      </div>
       <table>
         <thead>
           <tr>
@@ -312,10 +413,10 @@ const DishesTab = () => {
           </tr>
         </thead>
         <tbody>
-          {dishes.map(d => (
+          {visible.map(d => (
             <tr key={d.id}>
               <td>{d.id}</td>
-              <td>{d.name}</td>
+              <td><b>{d.name}</b><small className="recipe">{d.description}</small></td>
               <td>{d.price} ₽</td>
               <td>
                 {categories.find(c => c.id === d.category_id)?.name || `ID ${d.category_id}`}

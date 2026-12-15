@@ -1,4 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+from fastapi import Header
+from sqlalchemy import text
+import secrets
+
+_report_sessions = {}
 from typing import List, Optional
 from fastapi import HTTPException, Query, APIRouter, Depends, status
 from pydantic import BaseModel
@@ -180,8 +185,13 @@ async def admin_login(login_data: AdminLoginRequest):
                 detail="Неверный логин или пароль"
             )
 
-        token_data = f"{admin_data['id']}:{admin_data['login']}:{admin_data['role']}:{time.time()}"
-        token = hashlib.sha256(token_data.encode()).hexdigest()
+        token = secrets.token_urlsafe(32)
+        if admin_data["role"] == "superuser":
+            now = time.monotonic()
+            for old, (_, expiry) in list(_report_sessions.items()):
+                if expiry <= now:
+                    _report_sessions.pop(old, None)
+            _report_sessions[token] = (admin_data["id"], now + 28800)
 
         return {
             "token": token,
@@ -582,3 +592,34 @@ async def mark_table_completed(table_number: int):
         "session_ended": True,
         "table_number": table_number
     }
+
+@admin_router.get("/analytics")
+def sales_report(days: int = Query(7, ge=1, le=31), authorization: str = Header("")):
+    token = authorization.removeprefix("Bearer ")
+    session = _report_sessions.get(token)
+    if not session or session[1] <= time.monotonic():
+        raise HTTPException(401, "Войдите заново")
+    today = datetime.now().date()
+    start = today - timedelta(days=days - 1)
+    series = {str(start + timedelta(days=n)): {"sales": 0, "orders": 0} for n in range(days)}
+    params = {"start": str(start), "end": str(today + timedelta(days=1))}
+    where = """o.status = 'Оплачен' AND o.created_at >= :start AND o.created_at < :end"""
+    with db.engine.connect() as conn:
+        role = conn.execute(text("SELECT role FROM admin_users WHERE id=:id"), {"id": session[0]}).scalar()
+        if role != "superuser":
+            raise HTTPException(403, "Только для администратора")
+        for day, amount, count in conn.execute(text(f"""
+            SELECT DATE(o.created_at), SUM(o.total_price), COUNT(*)
+            FROM orders o WHERE {where} GROUP BY DATE(o.created_at)
+        """), params):
+            if str(day) in series:
+                series[str(day)] = {"sales": round(float(amount or 0), 2), "orders": count}
+        top = conn.execute(text(f"""
+            SELECT i.dish_id, d.name, COUNT(*) AS portions
+            FROM order_items i JOIN orders o ON o.id=i.order_id
+            LEFT JOIN dishes d ON d.id=i.dish_id
+            WHERE {where} AND i.dish_id IS NOT NULL
+            GROUP BY i.dish_id, d.name ORDER BY portions DESC, i.dish_id LIMIT 8
+        """), params)
+        dishes = [{"name": name or f"Блюдо №{i}", "count": n} for i, name, n in top]
+    return {"daily": [{"date": d, **v} for d, v in series.items()], "top": dishes}
