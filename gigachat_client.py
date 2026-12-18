@@ -19,7 +19,8 @@ class GigaChatClient:
         self.credentials = os.getenv("GIGACHAT_CREDENTIALS", "").strip()
         self.scope = os.getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS"
         self.model = os.getenv("GIGACHAT_MODEL") or "GigaChat"
-        self.verify = os.getenv("GIGACHAT_CA_BUNDLE") or True
+        ca_bundle = os.getenv("GIGACHAT_CA_BUNDLE", "").strip()
+        self.verify = False if ca_bundle.casefold() in {"0", "false", "no"} else (ca_bundle or True)
         self._lock = Lock()
         self._token = None
         self._expires = 0
@@ -35,7 +36,7 @@ class GigaChatClient:
             )
         except requests.Timeout:
             raise HTTPException(504, "GigaChat не ответил вовремя") from None
-        except OSError as exc:
+        except requests.RequestException as exc:
             logger.warning("GigaChat connection error: %s", type(exc).__name__)
             raise HTTPException(503, "Соединение с GigaChat недоступно") from None
 
@@ -44,7 +45,10 @@ class GigaChatClient:
         if response.status_code != 200:
             logger.warning("GigaChat HTTP %d", response.status_code)
             raise HTTPException(503, "GigaChat временно недоступен")
-        return response.json()
+        try:
+            return response.json()
+        except (ValueError, TypeError):
+            raise HTTPException(502, "Некорректный ответ GigaChat") from None
 
     def _access_token(self, rejected=None):
         if not self.credentials:

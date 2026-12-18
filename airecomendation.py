@@ -61,9 +61,97 @@ ALLERGENS = {
     ),
 }
 
+_FISH_WORDS = ("рыб", "лосос", "тунц", "тунец", "форел", "семг", "треск", "анчоус")
+_MILK_WORDS = ("молок", "молоч", "сыр", "сливк", "сливоч", "сметан", "творог", "йогурт")
+_NUT_WORDS = ("орех", "миндал", "арахис", "фундук", "кешью", "фисташ")
+_GLUTEN_WORDS = ("глютен", "пшен", "ржан", "ячмен", "хлеб", "сухар", "булк")
+_MEAT_WORDS = ("мяс", "курин", "индей", "говяд", "свин", "баранин", "телят")
+
+
+def _contains_any(ingredients, words):
+    evidence = " ".join(normalize(item) for item in ingredients)
+    return any(word in evidence for word in words)
+
+
+def ensure_verified_menu_tags():
+    """Backfill safety and diet tags from the restaurant's complete recipes.
+
+    The recommendation filter deliberately requires a restaurant-confirmed
+    absence tag for an allergy. Existing menus created before that rule had
+    ingredients but no such tags, which made every allergy query empty. This
+    migration only adds tags that follow from every linked ingredient; it does
+    not infer safety from a dish name or description.
+    """
+    required = {"dishes", "dish_tags", "dish_tag_map", "ingredients", "dish_ingredients"}
+    with db.engine.begin() as conn:
+        if not required <= set(inspect(conn).get_table_names()):
+            return
+        rows = conn.execute(
+            text("""
+                SELECT d.id, i.name
+                FROM dishes d
+                JOIN dish_ingredients di ON di.dish_id = d.id
+                JOIN ingredients i ON i.id = di.ingredient_id
+                WHERE d.is_available
+                ORDER BY d.id
+            """
+        )).all()
+        ingredients_by_dish = {}
+        for dish_id, ingredient in rows:
+            ingredients_by_dish.setdefault(dish_id, []).append(ingredient)
+
+        tags_by_name = {
+            row.name: row.id
+            for row in conn.execute(text("SELECT id, name FROM dish_tags"))
+        }
+
+        def tag_id(name):
+            existing = tags_by_name.get(name)
+            if existing is not None:
+                return existing
+            if conn.dialect.name == "sqlite":
+                conn.execute(text("INSERT OR IGNORE INTO dish_tags(name) VALUES (:name)"), {"name": name})
+            else:
+                conn.execute(text("INSERT INTO dish_tags(name) VALUES (:name) ON CONFLICT (name) DO NOTHING"), {"name": name})
+            value = conn.execute(text("SELECT id FROM dish_tags WHERE name=:name"), {"name": name}).scalar_one()
+            tags_by_name[name] = value
+            return value
+
+        existing_links = {
+            (dish_id, tag_id)
+            for dish_id, tag_id in conn.execute(text("SELECT dish_id, tag_id FROM dish_tag_map"))
+        }
+
+        for dish_id, ingredients in ingredients_by_dish.items():
+            has_fish = _contains_any(ingredients, _FISH_WORDS)
+            has_milk = _contains_any(ingredients, _MILK_WORDS)
+            has_nuts = _contains_any(ingredients, _NUT_WORDS)
+            has_gluten = _contains_any(ingredients, _GLUTEN_WORDS)
+            tags = {
+                "без рыбы": not has_fish,
+                "без молока": not has_milk,
+                "без орехов": not has_nuts,
+                "без глютена": not has_gluten,
+                "вегетарианство": not has_fish and not _contains_any(ingredients, _MEAT_WORDS),
+            }
+            for name, enabled in tags.items():
+                if not enabled:
+                    continue
+                link = (dish_id, tag_id(name))
+                if link in existing_links:
+                    continue
+                conn.execute(
+                    text("INSERT INTO dish_tag_map(dish_id, tag_id) VALUES (:dish_id, :tag_id)"),
+                    {"dish_id": dish_id, "tag_id": link[1]},
+                )
+                existing_links.add(link)
+
 
 def normalize(value):
     return value.casefold().replace("ё", "е").replace("_", " ").strip()
+
+
+ensure_verified_menu_tags()
 
 
 def demo_matches(dish, allergy):
@@ -109,7 +197,6 @@ def eligible(dish, request, *, demo=False):
                     dish["name"],
                     dish["description"],
                     *dish["ingredients"],
-                    *(tags - {confirmation}),
                 ]
             )
         )

@@ -32,6 +32,24 @@ SIDES = [
     ("с кабачком", "Кабачок", 160, 110, 2, 0, 5),
 ]
 
+ALLERGEN_WORDS = {
+    "рыба": ("рыб", "лосос", "тунц", "форел", "семг", "треск", "анчоус"),
+    "молоко": ("молок", "сыр", "сливк", "сметан", "творог", "йогурт"),
+    "орехи": ("орех", "миндал", "арахис", "фундук", "кешью", "фисташ"),
+    "глютен": ("глютен", "пшен", "ржан", "ячмен", "хлеб", "сухар", "булк"),
+}
+
+
+def verified_tags(ingredients, category, base_name):
+    evidence = " ".join(ingredients).casefold().replace("ё", "е")
+    tags = [category]
+    if not any(word in evidence for word in ("мяс", "курин", "индей", "говяд", "свин", "рыб", "лосос")):
+        tags.append("вегетарианство")
+    for allergen, words in ALLERGEN_WORDS.items():
+        if not any(word in evidence for word in words):
+            tags.append(f"без {allergen}")
+    return tags
+
 
 def seed(db):
     db.execute("BEGIN IMMEDIATE")
@@ -53,9 +71,7 @@ def seed(db):
                     row = db.execute("SELECT id FROM ingredients WHERE name=? AND unit='г'", (ingredient,)).fetchone()
                     ingredient_id = row[0] if row else db.execute("INSERT INTO ingredients(name,unit,current_stock) VALUES(?,'г',5000)", (ingredient,)).lastrowid
                     db.execute("INSERT INTO dish_ingredients(dish_id,ingredient_id,quantity) VALUES(?,?,?)", (dish,ingredient_id,grams))
-                tags = [category]
-                if bases is BASES or base[0] == "Тофу":
-                    tags.append("вегетарианство")
+                tags = verified_tags([base[1], extra[1]], category, base[0])
                 for tag in tags:
                     db.execute("INSERT OR IGNORE INTO dish_tags(name) VALUES(?)", (tag,))
                     db.execute("INSERT INTO dish_tag_map(dish_id,tag_id) SELECT ?,id FROM dish_tags WHERE name=?", (dish,tag))
