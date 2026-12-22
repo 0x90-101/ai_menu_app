@@ -12,6 +12,7 @@ import time
 
 from storage import visitor_submissions, session_flags
 from database import db
+from integration_service import sync_onec
 
 # Создаем роутер для админских эндпоинтов
 admin_router = APIRouter(
@@ -349,7 +350,7 @@ async def get_users_count():
 @admin_router.get("/dishes", response_model=List[DishResponse], summary="Получить все блюда")
 async def get_all_dishes(
         category_id: Optional[int] = Query(None, description="Фильтр по категории"),
-        available_only: bool = Query(True, description="Только доступные блюда")
+        available_only: bool = Query(False, description="Только доступные блюда")
 ):
     try:
         dishes = db.get_all_dishes(category_id=category_id, available_only=available_only)
@@ -593,21 +594,30 @@ async def mark_table_completed(table_number: int):
         "table_number": table_number
     }
 
-@admin_router.get("/analytics")
-def sales_report(days: int = Query(7, ge=1, le=31), authorization: str = Header("")):
+def require_superuser(authorization: str = Header("")):
     token = authorization.removeprefix("Bearer ")
     session = _report_sessions.get(token)
     if not session or session[1] <= time.monotonic():
         raise HTTPException(401, "Войдите заново")
+    with db.engine.connect() as conn:
+        role = conn.execute(text("SELECT role FROM admin_users WHERE id=:id"), {"id": session[0]}).scalar()
+        if role != "superuser":
+            raise HTTPException(403, "Только для администратора")
+
+
+@admin_router.post("/onec/sync", dependencies=[Depends(require_superuser)])
+def sync_menu_from_onec():
+    return sync_onec()
+
+
+@admin_router.get("/analytics", dependencies=[Depends(require_superuser)])
+def sales_report(days: int = Query(7, ge=1, le=31)):
     today = datetime.now().date()
     start = today - timedelta(days=days - 1)
     series = {str(start + timedelta(days=n)): {"sales": 0, "orders": 0} for n in range(days)}
     params = {"start": str(start), "end": str(today + timedelta(days=1))}
     where = """o.status = 'Оплачен' AND o.created_at >= :start AND o.created_at < :end"""
     with db.engine.connect() as conn:
-        role = conn.execute(text("SELECT role FROM admin_users WHERE id=:id"), {"id": session[0]}).scalar()
-        if role != "superuser":
-            raise HTTPException(403, "Только для администратора")
         for day, amount, count in conn.execute(text(f"""
             SELECT DATE(o.created_at), SUM(o.total_price), COUNT(*)
             FROM orders o WHERE {where} GROUP BY DATE(o.created_at)

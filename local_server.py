@@ -39,4 +39,4 @@ if __name__ == '__main__':
         db.create_admin_user(dict(login='admin', password=password, role='superuser'))
     print('Admin: http://127.0.0.1:8000/admin   API: http://127.0.0.1:8000/docs')
     Timer(2, webbrowser.open, args=['http://127.0.0.1:8000/admin']).start()
-    uvicorn.run(app,host='127.0.0.1',port=8000)
+    uvicorn.run(app, host='127.0.0.1', port=8000)

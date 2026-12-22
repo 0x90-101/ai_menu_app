@@ -3,6 +3,9 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import text
+
+from database import db
 
 mobile_router = APIRouter(
     prefix="/mobile",
@@ -189,22 +192,22 @@ class MobileGuestHandler:
 
     def get_menu_dishes(self) -> List[Dict[str, Any]]:
         try:
-            self.connect()
-            cursor = self.conn.cursor()
-            cursor.execute('''
+            # Use the same engine as the rest of the application.  The old
+            # implementation always opened a local restaurant.db, so when
+            # DATABASE_URL pointed elsewhere the Android API saw an empty or
+            # stale database.
+            with db.engine.connect() as conn:
+                result = conn.execute(text('''
                 SELECT d.*, c.name as category_name 
                 FROM dishes d
                 LEFT JOIN visit_categories c ON d.category_id = c.id
-                WHERE d.is_available = 1
+                WHERE d.is_available
                 ORDER BY d.name
-            ''')
-            dishes = [dict(row) for row in cursor.fetchall()]
-            return dishes
+                '''))
+                return [dict(row._mapping) for row in result.fetchall()]
         except Exception as e:
             print(f"Ошибка при получении блюд: {e}")
             return []
-        finally:
-            self.disconnect()
 
     def get_menu_drinks(self) -> List[Dict[str, Any]]:
         try:

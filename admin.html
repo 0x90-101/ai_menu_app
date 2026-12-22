@@ -188,7 +188,7 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
 
   const renderTab = () => {
     switch (activeTab) {
-      case 'dishes': return <DishesTab />;
+      case 'dishes': return <DishesTab canSync={userRole === 'superuser'} />;
       case 'users': return <UsersTab />;
       case 'admin-users': return <AdminUsersTab />;
       case 'analytics': return <Analytics />;
@@ -292,7 +292,27 @@ function Analytics(){
  </>}</div>
 }
 
-const DishesTab = () => {
+const DishesTab = ({canSync}) => {
+  const [syncing, setSyncing] = React.useState(false);
+  const [syncMessage, setSyncMessage] = React.useState('');
+  const [revision, setRevision] = React.useState(0);
+  async function syncMenu() {
+    setSyncing(true);
+    setSyncMessage('');
+    try {
+      const response = await fetch(`${API_BASE}/admin/onec/sync`, {
+        method: 'POST', headers: {Authorization: `Bearer ${localStorage.getItem('admin_token')}`}
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'Ошибка синхронизации');
+      setSyncMessage(`Добавлено: ${result.created}, обновлено: ${result.updated}`);
+      setRevision(value => value + 1);
+    } catch (err) {
+      setSyncMessage(err.message);
+    } finally {
+      setSyncing(false);
+    }
+  }
   const [query,setQuery] = React.useState('');
   const [stock,setStock] = React.useState('all');
   const [dishes, setDishes] = React.useState([]);
@@ -317,7 +337,7 @@ const DishesTab = () => {
         setError('Ошибка загрузки: ' + err.message);
         setLoading(false);
       });
-  }, []);
+  }, [revision]);
 
   // Сохранение (создание / обновление)
   const handleSave = (dishData) => {
@@ -378,9 +398,11 @@ const DishesTab = () => {
     <div className="card">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h2>Блюда</h2>
+        {canSync && <button disabled={syncing} onClick={syncMenu}>{syncing ? 'Загрузка…' : 'Синхронизировать с 1С'}</button>}
         <button onClick={() => setShowForm(true)}>➕ Добавить блюдо</button>
       </div>
 
+      {syncMessage && <p role="status">{syncMessage}</p>}
       {showForm && (
         <DishForm
           dish={editingDish}

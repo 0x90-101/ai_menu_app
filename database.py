@@ -394,6 +394,8 @@ class Database:
             with self.engine.connect() as conn:
                 query = "SELECT * FROM dishes WHERE 1=1"
                 params = {}
+                if available_only:
+                    query += " AND is_available"
                 if category_id and self._column_exists('dishes', 'category_id'):
                     query += " AND category_id = :category_id"
                     params["category_id"] = category_id
