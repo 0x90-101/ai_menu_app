@@ -144,15 +144,39 @@ class Recommendations(unittest.TestCase):
         self.post.side_effect = requests.Timeout()
         self.assertEqual(self.api.post("/recommendations", json={}).status_code, 504)
 
-    def test_budget_total(self):
-        self.post.side_effect = [token(), answer('{"items":[{"id":2,"score":1},{"id":1,"score":0.8}]}')]
-        response = self.api.post("/recommendations", json={"budget": 500})
-        self.assertEqual([x["id"] for x in response.json()["items"]], [2])
+    def test_budget_applies_to_each_dish_even_if_model_picks_only_one(self):
+        pick = answer('{"items":[{"id":2,"score":1}]}')
+        self.post.side_effect = [token(), pick, pick]
+        for query in ({"budget": 450}, {}):
+            with self.subTest(query=query):
+                response = self.api.post("/recommendations", json=query)
+                self.assertEqual([x["id"] for x in response.json()["items"]], [2, 1])
 
     def test_budget_too_low(self):
         self.assertEqual(self.api.post("/recommendations", json={"budget": 100}).json(), {"items": []})
         self.assertEqual(self.api.post("/recommendations", json={"budget": -1}).status_code, 422)
         self.post.assert_not_called()
+
+    def test_safety_tag_is_not_treated_as_an_allergen_ingredient(self):
+        from airecomendation import eligible, RecommendationRequest
+
+        dish = {
+            "name": "AI-ТЕСТ Омлет овощной",
+            "description": "Состав: Яйцо | Теги: без молока",
+            "tags": ["без молока"],
+            "ingredients": ["Яйцо"],
+        }
+        self.assertTrue(eligible(dish, RecommendationRequest(allergies=["Молоко"])))
+        dish["description"] = "Состав: Яйцо, сыр | Теги: без молока"
+        self.assertFalse(eligible(dish, RecommendationRequest(allergies=["Молоко"])))
+
+    def test_recommendations_are_sorted_by_price_descending(self):
+        self.post.side_effect = [
+            token(),
+            answer('{"items":[{"id":1,"score":1},{"id":2,"score":0.9}]}'),
+        ]
+        result = self.api.post('/recommendations', json={})
+        self.assertEqual([item['price'] for item in result.json()['items']], [450, 300])
 
     def test_demo_menu(self):
         import sqlite3

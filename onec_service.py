@@ -23,17 +23,27 @@ def read_catalog(entity: str) -> list:
                 auth=auth,
                 timeout=(5, 20),
             )
-            response.raise_for_status()
-            # Educational 1C OData often omits the charset and prefixes JSON
-            # with UTF-8 BOM. requests may otherwise decode Cyrillic as the
-            # Windows code page (????), which breaks recipe/tag parsing.
-            response.encoding = "utf-8-sig"
+            response.encoding = 'utf-8-sig'
+            if not response.ok:
+                if 'предельное количество подключений' in response.text.casefold():
+                    raise HTTPException(503, 'В 1С достигнут лимит подключений. Закройте лишний сеанс и повторите синхронизацию.')
+                raise HTTPException(502, f'1С отклонила запрос к справочнику {entity} (HTTP {response.status_code})')
             data = response.json()
         if not isinstance(data, dict) or not isinstance(data.get("value"), list):
             raise ValueError("Unexpected OData response")
         return data["value"]
-    except (requests.RequestException, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="Ошибка чтения данных из 1С") from exc
+    except requests.exceptions.JSONDecodeError as exc:
+        raise HTTPException(502, '1С вернула ответ не в формате JSON') from exc
+    except requests.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"1С недоступна: HTTP-запрос не выполнен ({type(exc).__name__})",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="1С вернула некорректный OData-ответ: ожидался JSON со списком value",
+        ) from exc
 
 
 @onec_router.get("/dishes")

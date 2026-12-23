@@ -285,14 +285,15 @@ def _merge_onec_details(rows: list[dict]) -> list[dict]:
                             'quantity': _first(detail, 'Quantity', 'Amount', 'Count'),
                             'unit': _first(detail, 'Unit', 'UnitName', 'ЕдиницаИзмерения') or 'г',
                         })
-        for field in ('Tags', 'tags'):
-            if isinstance(row.get(field), list):
-                for detail in row[field]:
-                    key = _first(detail, 'Tag_Key', 'TagKey') if isinstance(detail, dict) else None
-                    name = (detail if isinstance(detail, str) else _first(detail, 'Tag', 'TagName', 'Description', 'Name'))
-                    name = name or tag_names.get(str(key))
-                    if name:
-                        row['Tags'].append(name)
+        names = []
+        for detail in _list_value(row.get('Tags') or row.get('tags')):
+            name = detail
+            if isinstance(detail, dict):
+                key = _first(detail, 'Tag_Key', 'TagKey')
+                name = _first(detail, 'Tag', 'TagName', 'Description', 'Name') or tag_names.get(str(key))
+            if isinstance(name, str) and name.strip():
+                names.append(name.strip())
+        row['Tags'] = names
 
     append_catalog(os.getenv('ONEC_DISHES_COMPOSITION_ENTITY', 'Catalog_DIshes_Composition'), 'ingredients', ('Ingredient', 'IngredientName', 'Description', 'Name', 'Номенклатура'))
     append_catalog(os.getenv('ONEC_DISHES_TAGS_ENTITY', 'Catalog_DIshes_Tags'), 'tags', ('Tag', 'TagName', 'Description', 'Name', 'Тег'))
@@ -313,6 +314,14 @@ def sync_onec():
     """Импорт блюд 1С. Помеченные на удаление записи остаются недоступными."""
     rows = read_catalog(os.getenv('ONEC_DISHES_ENTITY', 'Catalog_DIshes'))
     rows = _merge_onec_details(rows)
+    category_lookup = {}
+    category_entity = os.getenv('ONEC_CATEGORIES_ENTITY', '').strip()
+    if category_entity:
+        try:
+            category_lookup = {c['Ref_Key']: c['Description'] for c in read_catalog(category_entity)
+                               if c.get('Ref_Key') and c.get('Description')}
+        except HTTPException:
+            pass
     items = []
     try:
         for row in rows:
@@ -323,7 +332,7 @@ def sync_onec():
                 price=_first(row, 'Prise', 'Price', 'price'),
                 is_available=bool(_first(row, 'IsAvailable', 'is_available', default=False)) and not row.get('DeletionMark', False),
                 category_id=_parse_category_id(row),
-                category_name=_first(row, 'Category_Name', 'CategoryDescription', 'CategoryName'),
+                category_name=_first(row, 'Category_Name', 'CategoryDescription', 'CategoryName', 'Category_Description') or category_lookup.get(row.get('Category_Key')),
                 category_key=_first(row, 'Category_Key', 'CategoryKey'),
                 ingredients=_parse_ingredients(row),
                 tags=[str(x) for x in _list_value(_first(row, 'Tags', 'tags'))],
@@ -332,11 +341,10 @@ def sync_onec():
                 allergen_free=[str(x) for x in _list_value(_first(row, 'AllergenFree', 'allergen_free', 'БезАллергенов'))],
             ))
             description = items[-1].description
-            if not items[-1].tags and 'Теги:' in description:
-                items[-1].tags = [
-                    x.strip() for x in description.split('Теги:', 1)[1].split('|', 1)[0].split(',')
-                    if x.strip()
-                ]
+            if not items[-1].tags:
+                section = re.search(r'(?:^|\|)\s*теги\s*:\s*([^|]*)', description, re.I)
+                if section:
+                    items[-1].tags = _list_value(section.group(1))
             if not items[-1].category_name:
                 category_names = {
                     'завтрак': 'Завтрак',
