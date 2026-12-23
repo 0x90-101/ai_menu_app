@@ -24,6 +24,10 @@ def read_catalog(entity: str) -> list:
                 timeout=(5, 20),
             )
             response.raise_for_status()
+            # Educational 1C OData often omits the charset and prefixes JSON
+            # with UTF-8 BOM. requests may otherwise decode Cyrillic as the
+            # Windows code page (????), which breaks recipe/tag parsing.
+            response.encoding = "utf-8-sig"
             data = response.json()
         if not isinstance(data, dict) or not isinstance(data.get("value"), list):
             raise ValueError("Unexpected OData response")

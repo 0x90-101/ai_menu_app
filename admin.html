@@ -158,6 +158,18 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
           { id: 'bar-items', name: 'Напитки' },
           { id: 'reviews', name: 'Отзывы' }
         ];
+      case 'admin':
+        return [
+          { id: 'analytics', name: 'Аналитика' },
+          { id: 'dishes', name: 'Блюда' },
+          { id: 'users', name: 'Пользователи' },
+          { id: 'admin-users', name: 'Админ-аккаунты' },
+          { id: 'orders', name: 'Заказы' },
+          { id: 'stock', name: 'Остатки' },
+          { id: 'ingredients', name: 'Ингредиенты' },
+          { id: 'bar-items', name: 'Напитки' },
+          { id: 'reviews', name: 'Отзывы' }
+        ];
       case 'cook':
         return [
           { id: 'dishes', name: 'Блюда' },
@@ -188,7 +200,7 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
 
   const renderTab = () => {
     switch (activeTab) {
-      case 'dishes': return <DishesTab canSync={userRole === 'superuser'} />;
+       case 'dishes': return <DishesTab canSync={userRole === 'superuser' || userRole === 'admin'} />;
       case 'users': return <UsersTab />;
       case 'admin-users': return <AdminUsersTab />;
       case 'analytics': return <Analytics />;
@@ -202,7 +214,8 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
   };
 
   const roleLabel = {
-    superuser: 'Администратор системы',
+     superuser: 'Администратор системы',
+     admin: 'Администратор системы',
     cook: 'Повар',
     waiter: 'Официант'
   }[userRole] || 'Пользователь';
@@ -398,7 +411,7 @@ const DishesTab = ({canSync}) => {
     <div className="card">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h2>Блюда</h2>
-        {canSync && <button disabled={syncing} onClick={syncMenu}>{syncing ? 'Загрузка…' : 'Синхронизировать с 1С'}</button>}
+         {(canSync || localStorage.getItem('admin_role') === 'admin') && <button disabled={syncing} onClick={syncMenu}>{syncing ? 'Загрузка…' : 'Синхронизировать с 1С'}</button>}
         <button onClick={() => setShowForm(true)}>➕ Добавить блюдо</button>
       </div>
 
@@ -1594,9 +1607,10 @@ const AdminUserForm = ({ user, onSave, onCancel }) => {
         
         <div>
           <select name="role" value={data.role} onChange={handleChange} required style={{width:'100%', padding:'6px', marginTop:'4px'}}>
-            <option value="">— Роль —</option>
-            <option value="superuser">Администратор системы</option>
-            <option value="cook">Повар</option>
+             <option value="">— Роль —</option>
+             <option value="superuser">Администратор системы</option>
+             <option value="admin">Администратор системы (совместимость)</option>
+             <option value="cook">Повар</option>
             <option value="waiter">Официант</option>
           </select>
         </div>

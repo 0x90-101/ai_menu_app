@@ -183,6 +183,8 @@ def eligible(dish, request, *, demo=False):
     for restriction in map(normalize, request.restrictions):
         if restriction in {"обычное", "пп", "другое", "без ограничений"}:
             continue
+        # PP is a soft preference sent to GigaChat. Other diet modes are
+        # strict only when the restaurant has confirmed the corresponding tag.
         if restriction not in tags:
             return False
     for allergy in map(normalize, request.allergies):

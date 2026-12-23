@@ -187,7 +187,7 @@ async def admin_login(login_data: AdminLoginRequest):
             )
 
         token = secrets.token_urlsafe(32)
-        if admin_data["role"] == "superuser":
+        if admin_data["role"] in {"superuser", "admin"}:
             now = time.monotonic()
             for old, (_, expiry) in list(_report_sessions.items()):
                 if expiry <= now:
@@ -232,7 +232,7 @@ async def create_admin_user(admin: AdminUserCreate):
         if not admin.password:
             raise HTTPException(status_code=400, detail="Пароль не может быть пустым")
 
-        valid_roles = ["superuser", "cook", "waiter"]
+        valid_roles = ["superuser", "admin", "cook", "waiter"]
         if admin.role not in valid_roles:
             raise HTTPException(
                 status_code=400,
@@ -273,7 +273,7 @@ async def update_admin_user(admin_id: int, admin: AdminUserUpdate):
                 raise HTTPException(status_code=400, detail="Пароль должен быть не менее 3 символов")
 
         if 'role' in update_data and update_data['role']:
-            valid_roles = ["superuser", "cook", "waiter"]
+            valid_roles = ["superuser", "admin", "cook", "waiter"]
             if update_data['role'] not in valid_roles:
                 raise HTTPException(
                     status_code=400,
@@ -601,7 +601,7 @@ def require_superuser(authorization: str = Header("")):
         raise HTTPException(401, "Войдите заново")
     with db.engine.connect() as conn:
         role = conn.execute(text("SELECT role FROM admin_users WHERE id=:id"), {"id": session[0]}).scalar()
-        if role != "superuser":
+        if role not in {"superuser", "admin"}:
             raise HTTPException(403, "Только для администратора")
 
 
