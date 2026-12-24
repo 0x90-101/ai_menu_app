@@ -29,6 +29,7 @@ from menu import menu_router
 from mobile import mobile_router
 from sofia_modules import orders_router, payments_router, reviews_router, kitchen_router
 from storage import session_flags, visitor_submissions
+from database import db
 
 app = FastAPI(
     title="Restaurant API",
@@ -64,6 +65,11 @@ app.include_router(orders_router)
 app.include_router(payments_router)
 app.include_router(reviews_router)
 app.include_router(kitchen_router)
+
+@app.get("/allergies", tags=["Клиент"])
+def get_allergies_for_mobile():
+    """Публичный справочник аллергий для анкеты мобильного приложения."""
+    return db.get_allergies()
 
 
 class VisitPurpose(BaseModel):

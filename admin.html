@@ -154,8 +154,9 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
           { id: 'admin-users', name: 'Админ-аккаунты' },
           { id: 'orders', name: 'Заказы' },
           { id: 'stock', name: 'Остатки' },
-          { id: 'ingredients', name: 'Ингредиенты' },
-          { id: 'bar-items', name: 'Напитки' },
+           { id: 'ingredients', name: 'Ингредиенты' },
+           { id: 'allergies', name: 'Аллергии' },
+           { id: 'bar-items', name: 'Напитки' },
           { id: 'reviews', name: 'Отзывы' }
         ];
       case 'admin':
@@ -166,8 +167,9 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
           { id: 'admin-users', name: 'Админ-аккаунты' },
           { id: 'orders', name: 'Заказы' },
           { id: 'stock', name: 'Остатки' },
-          { id: 'ingredients', name: 'Ингредиенты' },
-          { id: 'bar-items', name: 'Напитки' },
+           { id: 'ingredients', name: 'Ингредиенты' },
+           { id: 'allergies', name: 'Аллергии' },
+           { id: 'bar-items', name: 'Напитки' },
           { id: 'reviews', name: 'Отзывы' }
         ];
       case 'cook':
@@ -206,8 +208,9 @@ sw.onclick=()=>{const n=!document.body.classList.contains('night');applyMode(n);
       case 'analytics': return <Analytics />;
       case 'orders': return <OrdersTab />;
       case 'stock': return <StockTab />;
-      case 'ingredients': return <IngredientsTab />;
-      case 'bar-items': return <BarItemsTab />;
+       case 'ingredients': return <IngredientsTab />;
+       case 'allergies': return <AllergiesTab />;
+       case 'bar-items': return <BarItemsTab />;
       case 'reviews': return <ReviewsTab />;
       default: return <DishesTab />;
     }
@@ -1561,6 +1564,62 @@ const ReviewForm = ({ review, users, orders, onSave, onCancel }) => {
 };
 
 //============================================================================
+
+const AllergiesTab = () => {
+  const [items, setItems] = React.useState([]);
+  const [editing, setEditing] = React.useState(null);
+  const [form, setForm] = React.useState({ name: '', description: '' });
+  const [error, setError] = React.useState('');
+
+  const load = React.useCallback(() => {
+    fetch('/admin/allergies', { headers: { Authorization: 'Bearer ' + localStorage.getItem('admin_token') } })
+      .then(r => r.ok ? r.json() : r.json().then(x => Promise.reject(new Error(x.detail || 'Ошибка загрузки'))))
+      .then(setItems).catch(e => setError(e.message));
+  }, []);
+  React.useEffect(load, [load]);
+
+  const save = async (e) => {
+    e.preventDefault();
+    setError('');
+    const id = editing?.id;
+    const response = await fetch(id ? `/admin/allergies/${id}` : '/admin/allergies', {
+      method: id ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('admin_token') },
+      body: JSON.stringify(form)
+    });
+    const data = await response.json();
+    if (!response.ok) { setError(data.detail || 'Ошибка сохранения'); return; }
+    setEditing(null); setForm({ name: '', description: '' }); load();
+  };
+
+  const remove = async (id) => {
+    if (!confirm('Удалить аллергию? Пользователи, у которых она выбрана, просто перестанут видеть её в анкете.')) return;
+    const response = await fetch(`/admin/allergies/${id}`, {
+      method: 'DELETE', headers: { Authorization: 'Bearer ' + localStorage.getItem('admin_token') }
+    });
+    if (!response.ok) { const data = await response.json(); setError(data.detail || 'Ошибка удаления'); return; }
+    load();
+  };
+
+  return <div className="card">
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+      <h2>Аллергии</h2><small>Справочник для анкеты Android-приложения</small>
+    </div>
+    {error && <p style={{color:'crimson'}}>{error}</p>}
+    <form onSubmit={save} style={{display:'grid',gap:'8px',margin:'16px 0'}}>
+      <input placeholder="Название аллергии" value={form.name} onChange={e=>setForm({...form,name:e.target.value})} required />
+      <textarea placeholder="Описание аллергии" rows="3" value={form.description} onChange={e=>setForm({...form,description:e.target.value})} />
+      <div><button type="submit">{editing ? 'Сохранить изменения' : 'Добавить аллергию'}</button>
+      {editing && <button type="button" onClick={()=>{setEditing(null);setForm({name:'',description:''})}} style={{background:'#6c757d'}}>Отмена</button>}</div>
+    </form>
+    <table><thead><tr><th>Название</th><th>Описание</th><th>Действия</th></tr></thead><tbody>
+      {items.map(item=><tr key={item.id}><td><b>{item.name}</b></td><td>{item.description || '—'}</td><td>
+        <button onClick={()=>{setEditing(item);setForm({name:item.name,description:item.description || ''})}}>Изменить</button>
+        <button onClick={()=>remove(item.id)} style={{background:'#dc3545'}}>Удалить</button>
+      </td></tr>)}
+    </tbody></table>
+  </div>;
+};
 
 const AdminUserForm = ({ user, onSave, onCancel }) => {
   const [data, setData] = React.useState({

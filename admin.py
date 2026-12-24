@@ -172,6 +172,32 @@ class IngredientUpdate(BaseModel):
     current_stock: Optional[float] = None
     min_stock_level: Optional[float] = None
 
+class AllergyResponse(BaseModel):
+    id: int
+    name: str
+    description: str = ""
+
+class AllergyCreate(BaseModel):
+    name: str
+    description: str = ""
+
+class AllergyUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+def require_superuser(authorization: str = Header("")):
+    token = authorization.removeprefix("Bearer ")
+    session = _report_sessions.get(token)
+    if not session or session[1] <= time.monotonic():
+        raise HTTPException(401, "Войдите заново")
+    with db.engine.connect() as conn:
+        role = conn.execute(
+            text("SELECT role FROM admin_users WHERE id=:id"),
+            {"id": session[0]},
+        ).scalar()
+    if role not in {"superuser", "admin"}:
+        raise HTTPException(403, "Только для администратора")
+
 @admin_router.post("/admins/login",
                    response_model=AdminLoginResponse,
                    summary="Вход администратора",
@@ -472,6 +498,43 @@ async def get_all_ingredients():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@admin_router.get("/allergies", response_model=List[AllergyResponse], summary="Получить справочник аллергий", dependencies=[Depends(require_superuser)])
+async def get_all_allergies():
+    try:
+        return db.get_allergies()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка: {str(e)}")
+
+@admin_router.post("/allergies", response_model=AllergyResponse, summary="Добавить аллергию", dependencies=[Depends(require_superuser)])
+async def create_allergy(allergy: AllergyCreate):
+    try:
+        return db.create_allergy(allergy.model_dump())
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Не удалось добавить аллергию: {str(e)}")
+
+@admin_router.put("/allergies/{allergy_id}", response_model=AllergyResponse, summary="Изменить аллергию", dependencies=[Depends(require_superuser)])
+async def update_allergy(allergy_id: int, allergy: AllergyUpdate):
+    try:
+        result = db.update_allergy(allergy_id, allergy.model_dump(exclude_unset=True))
+        if not result:
+            raise HTTPException(status_code=404, detail="Аллергия не найдена")
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Не удалось изменить аллергию: {str(e)}")
+
+@admin_router.delete("/allergies/{allergy_id}", summary="Удалить аллергию", dependencies=[Depends(require_superuser)])
+async def delete_allergy(allergy_id: int):
+    try:
+        if not db.delete_allergy(allergy_id):
+            raise HTTPException(status_code=404, detail="Аллергия не найдена")
+        return {"success": True, "deleted_id": allergy_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Не удалось удалить аллергию: {str(e)}")
+
 @admin_router.post("/ingredients", response_model=IngredientResponse, summary="Создать ингредиент")
 async def create_ingredient(ingredient: IngredientCreate):
     try:
@@ -593,17 +656,6 @@ async def mark_table_completed(table_number: int):
         "session_ended": True,
         "table_number": table_number
     }
-
-def require_superuser(authorization: str = Header("")):
-    token = authorization.removeprefix("Bearer ")
-    session = _report_sessions.get(token)
-    if not session or session[1] <= time.monotonic():
-        raise HTTPException(401, "Войдите заново")
-    with db.engine.connect() as conn:
-        role = conn.execute(text("SELECT role FROM admin_users WHERE id=:id"), {"id": session[0]}).scalar()
-        if role not in {"superuser", "admin"}:
-            raise HTTPException(403, "Только для администратора")
-
 
 @admin_router.post("/onec/sync", dependencies=[Depends(require_superuser)])
 def sync_menu_from_onec():

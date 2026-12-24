@@ -68,8 +68,80 @@ class Database:
             self.Session = sessionmaker(bind=self.engine)
             with self.engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
+            self._ensure_allergies_table()
         except Exception as e:
             raise
+
+    def _ensure_allergies_table(self):
+        """Создаёт справочник аллергий и добавляет базовые записи при первом запуске."""
+        if self._table_exists("allergies"):
+            return
+        id_definition = (
+            "SERIAL PRIMARY KEY"
+            if self.engine.dialect.name == "postgresql"
+            else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        )
+        with self.engine.begin() as conn:
+            conn.execute(text(f"""
+                CREATE TABLE allergies (
+                    id {id_definition},
+                    name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO allergies (name, description) VALUES
+                ('Орехи', 'Арахис и древесные орехи, включая продукты и соусы с их содержанием.'),
+                ('Молоко', 'Молоко и молочные продукты: сливки, сыр, масло и сухое молоко.'),
+                ('Рыба', 'Рыба и продукты её переработки, включая рыбные соусы и бульоны.'),
+                ('Глютен', 'Злаки с глютеном: пшеница, рожь, ячмень и продукты из них.')
+            """))
+
+    def get_allergies(self) -> List[Dict[str, Any]]:
+        self._ensure_allergies_table()
+        with self.engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT id, name, description FROM allergies ORDER BY name"
+            ))
+            return [dict(row._mapping) for row in rows]
+
+    def create_allergy(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_allergies_table()
+        name = (data.get("name") or "").strip()
+        description = (data.get("description") or "").strip()
+        if not name:
+            raise ValueError("Название аллергии не может быть пустым")
+        with self.engine.begin() as conn:
+            result = conn.execute(text(
+                "INSERT INTO allergies (name, description) "
+                "VALUES (:name, :description) RETURNING id, name, description"
+            ), {"name": name, "description": description})
+            return dict(result.fetchone()._mapping)
+
+    def update_allergy(self, allergy_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        self._ensure_allergies_table()
+        values = {}
+        if data.get("name") is not None:
+            values["name"] = data["name"].strip()
+        if data.get("description") is not None:
+            values["description"] = data["description"].strip()
+        if not values:
+            return None
+        with self.engine.begin() as conn:
+            parts = [f"{key} = :{key}" for key in values]
+            result = conn.execute(text(
+                f"UPDATE allergies SET {', '.join(parts)} WHERE id = :id "
+                "RETURNING id, name, description"
+            ), {**values, "id": allergy_id})
+            row = result.fetchone()
+            return dict(row._mapping) if row else None
+
+    def delete_allergy(self, allergy_id: int) -> bool:
+        self._ensure_allergies_table()
+        with self.engine.begin() as conn:
+            result = conn.execute(text("DELETE FROM allergies WHERE id = :id"), {"id": allergy_id})
+            return result.rowcount > 0
 
     def _table_exists(self, table_name: str) -> bool:
         try:
