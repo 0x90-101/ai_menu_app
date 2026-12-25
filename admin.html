@@ -47,9 +47,18 @@
 <style>
 body{--paper:white;--ink:#153e34;--muted:#567065;--track:#e6eee8;--accent:#21795b}
 body.night{color-scheme:dark;--paper:#182b28;--ink:#f2f4e9;--muted:#a9c5b9;--track:#314641;--accent:#72d7ac;background:#0d1917;color:var(--ink)}
-.night :is(.card,.login-form,form,table,td,input,textarea,select,dialog){background:var(--paper)!important;color:var(--ink)!important;border-color:var(--track)}
+.night :is(.card,.login-form,form,table,td,input,textarea,select,dialog,[style*="background: '#f9f9f9'"]){background:var(--paper)!important;color:var(--ink)!important;border-color:var(--track)!important}
 .night :is(th,.filters strong,tr:hover td){background:var(--track)!important;color:var(--ink)}
-.night .recipe,.note{color:var(--muted)}
+.night .recipe,.night .note{color:var(--muted)}
+.night ::placeholder{color:#b7cbc2;opacity:1}
+.night label,.night p,.night h1,.night h2,.night h3,.night h4,.night small,.night strong,.night td,.night th{color:var(--ink)}
+.night a{color:#8de4c0}
+.night .image-settings-panel{background:var(--paper)!important;border-color:var(--track)!important;color:var(--ink)}
+.night .form-panel,.night div[style*="#f9f9f9"],.night div[style*="rgb(249, 249, 249)"],.night .card div[style*="background"]{background:var(--paper)!important;border-color:var(--track)!important;color:var(--ink)}
+.night input[type="file"]{color:var(--ink)}
+.night option{background:var(--paper);color:var(--ink)}
+.night .warning-text{color:#ffd27a!important}
+.night .error-text{color:#ff9b9b!important}
 #switcher{display:block;margin:0 auto 12px;border:1px solid var(--track);background:var(--paper);color:var(--ink)}
 .metrics,.plots,.reporthead{display:flex;gap:14px;flex-wrap:wrap}
 .reporthead{align-items:center;justify-content:space-between;margin:16px 0}
@@ -337,9 +346,13 @@ const DishesTab = ({canSync}) => {
   const [error, setError] = React.useState(null);
   const [showForm, setShowForm] = React.useState(false);
   const [editingDish, setEditingDish] = React.useState(null);
+  const [imageSettings, setImageSettings] = React.useState({max_image_size_mb: 10, default_image_width: 800, default_image_height: 600});
+  const [showImageSettings, setShowImageSettings] = React.useState(false);
+  const [savingImageSettings, setSavingImageSettings] = React.useState(false);
 
   // Загрузка блюд и категорий
   React.useEffect(() => {
+    fetch(`${API_BASE}/admin/image-settings`).then(r => r.json()).then(setImageSettings).catch(() => {});
     Promise.all([
       fetch(`${API_BASE}/admin/dishes`).then(r => r.json()),
       fetch(`${API_BASE}/admin/visit_categories`).then(r => r.json())
@@ -356,13 +369,13 @@ const DishesTab = ({canSync}) => {
   }, [revision]);
 
   // Сохранение (создание / обновление)
-  const handleSave = (dishData) => {
+  const handleSave = async (dishData) => {
     const url = editingDish
       ? `${API_BASE}/admin/dishes/${editingDish.id}`
       : `${API_BASE}/admin/dishes`;
     const method = editingDish ? 'PUT' : 'POST';
 
-    fetch(url, {
+    return fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(dishData)
@@ -379,10 +392,30 @@ const DishesTab = ({canSync}) => {
         }
         setShowForm(false);
         setEditingDish(null);
+        return savedDish;
       })
       .catch(err => {
         alert('Ошибка: ' + err.message);
+        throw err;
       });
+  };
+
+  // После сохранения блюда отправляем выбранный файл отдельным multipart-запросом.
+  // JSON с данными блюда и бинарный файл разделены, потому что изображение
+  // нельзя передать обычным JSON как файл.
+  const uploadImage = async (dishId, file, width, height) => {
+    if (!file || !dishId) return;
+    // FormData формирует тело запроса multipart/form-data.
+    const form = new FormData();
+    form.append('image', file);
+    const response = await fetch(`${API_BASE}/admin/dishes/${dishId}/image?width=${encodeURIComponent(width || 800)}&height=${encodeURIComponent(height || 600)}`, {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${localStorage.getItem('admin_token')}`},
+      body: form
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Ошибка загрузки изображения');
+    setDishes(current => current.map(item => item.id === result.id ? result : item));
   };
 
   // Удаление
@@ -415,8 +448,20 @@ const DishesTab = ({canSync}) => {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h2>Блюда</h2>
          {(canSync || localStorage.getItem('admin_role') === 'admin') && <button disabled={syncing} onClick={syncMenu}>{syncing ? 'Загрузка…' : 'Синхронизировать с 1С'}</button>}
-        <button onClick={() => setShowForm(true)}>➕ Добавить блюдо</button>
-      </div>
+         {(canSync || localStorage.getItem('admin_role') === 'admin') && <button onClick={() => setShowImageSettings(v => !v)}>⚙ Настройки изображений</button>}
+         <button onClick={() => setShowForm(true)}>➕ Добавить блюдо</button>
+       </div>
+
+       {showImageSettings && (canSync || localStorage.getItem('admin_role') === 'admin') && <div className="image-settings-panel" style={{marginTop:'12px',padding:'12px',border:'1px solid #d8e5dc',borderRadius:'8px',background:'#f5faf6'}}>
+         <h3>Настройки изображений</h3>
+         <p className="note">Лимит применяется к новым загрузкам без перезапуска сервера.</p>
+         <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
+           <label>Максимальный размер, МБ <input type="number" min="1" max="100" value={imageSettings.max_image_size_mb} onChange={e => setImageSettings({...imageSettings,max_image_size_mb:e.target.value})}/></label>
+           <label>Ширина по умолчанию, px <input type="number" min="1" max="4000" value={imageSettings.default_image_width} onChange={e => setImageSettings({...imageSettings,default_image_width:e.target.value})}/></label>
+           <label>Высота по умолчанию, px <input type="number" min="1" max="4000" value={imageSettings.default_image_height} onChange={e => setImageSettings({...imageSettings,default_image_height:e.target.value})}/></label>
+         </div>
+         <button disabled={savingImageSettings} onClick={async () => { setSavingImageSettings(true); try { const r=await fetch(`${API_BASE}/admin/image-settings`,{method:'PUT',headers:{'Content-Type':'application/json',Authorization:`Bearer ${localStorage.getItem('admin_token')}`},body:JSON.stringify({max_image_size_mb:Number(imageSettings.max_image_size_mb),default_image_width:Number(imageSettings.default_image_width),default_image_height:Number(imageSettings.default_image_height)})}); const result=await r.json(); if(!r.ok) throw new Error(result.detail || 'Не удалось сохранить настройки'); setImageSettings(result); alert('Настройки изображений сохранены'); } catch(err) { alert(err.message); } finally { setSavingImageSettings(false); } }}>{savingImageSettings ? 'Сохранение…' : 'Сохранить настройки'}</button>
+       </div>}
 
       {syncMessage && <p role="status">{syncMessage}</p>}
       {showForm && (
@@ -424,11 +469,13 @@ const DishesTab = ({canSync}) => {
           dish={editingDish}
           categories={categories}
           onSave={handleSave}
-          onCancel={() => {
+           onCancel={() => {
             setShowForm(false);
             setEditingDish(null);
-          }}
-        />
+           }}
+           onUploadImage={uploadImage}
+           imageSettings={imageSettings}
+         />
       )}
 
       <div className="filters">
@@ -1254,7 +1301,7 @@ const AdminUsersTab = () => {
 //=====================================FORMS==================================
 //=====================================FORMS==================================
 
-const DishForm = ({ dish, categories, onSave, onCancel }) => {
+const DishForm = ({ dish, categories, onSave, onCancel, onUploadImage, imageSettings }) => {
   const [data, setData] = React.useState({
     name: dish?.name || '',
     description: dish?.description || '',
@@ -1262,6 +1309,17 @@ const DishForm = ({ dish, categories, onSave, onCancel }) => {
     category_id: dish?.category_id || (categories.length > 0 ? categories[0].id : ''),
     is_available: dish?.is_available ?? true
   });
+  // imageFile — настоящий выбранный файл для отправки на backend.
+  const [imageFile, setImageFile] = React.useState(null);
+  const [imageWidth, setImageWidth] = React.useState(dish?.image_width || imageSettings.default_image_width);
+  const [imageHeight, setImageHeight] = React.useState(dish?.image_height || imageSettings.default_image_height);
+  const [imageError, setImageError] = React.useState('');
+  // imagePreview — временный URL только для показа картинки в браузере.
+  // Он не записывается в БД; в БД попадёт URL, который вернёт backend.
+  const [imagePreview, setImagePreview] = React.useState(dish?.image_url ? `${API_BASE}${dish.image_url}` : '');
+  const [characteristicsText, setCharacteristicsText] = React.useState(
+    Object.entries(dish?.characteristics || {}).map(([key, value]) => `${key}: ${value}`).join('\n')
+  );
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -1271,14 +1329,18 @@ const DishForm = ({ dish, categories, onSave, onCancel }) => {
     }));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const payload = {
       name: data.name.trim(),
       description: data.description.trim() || null,
       price: parseFloat(data.price),
       category_id: parseInt(data.category_id),
-      is_available: data.is_available
+       is_available: data.is_available,
+       characteristics: Object.fromEntries(characteristicsText.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+         const index = line.indexOf(':');
+         return index > 0 ? [line.slice(0, index).trim(), line.slice(index + 1).trim()] : [line, ''];
+       }))
     };
 
     if (!payload.name || isNaN(payload.price) || !payload.category_id) {
@@ -1286,16 +1348,30 @@ const DishForm = ({ dish, categories, onSave, onCancel }) => {
       return;
     }
 
-    onSave(payload);
+    try {
+      const savedDish = await onSave(payload);
+      if (imageFile && imageError) {
+        throw new Error(imageError);
+      }
+       // Сначала сохраняем блюдо и получаем его ID, затем загружаем изображение.
+       if (imageFile && savedDish?.id) {
+        await onUploadImage(savedDish.id, imageFile, imageWidth, imageHeight);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
   };
 
   return (
-    <div style={{ marginBottom: '16px', padding: '12px', border: '1px solid #ddd', borderRadius: '6px', background: '#f9f9f9' }}>
+     <div className="form-panel" style={{ marginBottom: '16px', padding: '12px', border: '1px solid #ddd', borderRadius: '6px', background: '#f9f9f9' }}>
       <h3>{dish ? 'Редактировать блюдо' : 'Новое блюдо'}</h3>
       <form onSubmit={handleSubmit}>
         <div><input name="name" placeholder="Название *" value={data.name} onChange={handleChange} required /></div>
         <div><textarea name="description" placeholder="Описание" value={data.description} onChange={handleChange} rows="2" style={{width:'100%'}} /></div>
         <div><input name="price" type="number" step="0.01" placeholder="Цена *" value={data.price} onChange={handleChange} required /></div>
+         <div style={{marginTop:'8px'}}><label>Изображение блюда <input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => { const file=e.target.files?.[0] || null; setImageFile(file); const tooLarge=file && file.size > Number(imageSettings.max_image_size_mb)*1024*1024; setImageError(tooLarge ? `Файл больше допустимого лимита ${imageSettings.max_image_size_mb} МБ` : ''); if(file && !tooLarge) setImagePreview(URL.createObjectURL(file)); }} /></label><div className="note">Максимальный размер: {imageSettings.max_image_size_mb} МБ · JPG, PNG, WEBP</div>{imageError && <div style={{color:'#b42318',marginTop:'4px'}}>⚠ {imageError}</div>}{imagePreview && <img src={imagePreview} alt="Предпросмотр" style={{maxWidth:'180px',maxHeight:'120px',objectFit:'cover',borderRadius:'8px',marginTop:'8px'}}/>}</div>
+        <div style={{display:'flex',gap:'8px'}}><input type="number" min="1" max="4000" placeholder="Ширина, px" value={imageWidth} onChange={e => setImageWidth(e.target.value)} /><input type="number" min="1" max="4000" placeholder="Высота, px" value={imageHeight} onChange={e => setImageHeight(e.target.value)} /></div>
+        <div><textarea placeholder="Характеристики: одна строка в формате Название: Значение" value={characteristicsText} onChange={e => setCharacteristicsText(e.target.value)} rows="4" style={{width:'100%'}} /></div>
         
         <div>
           <select name="category_id" value={data.category_id} onChange={handleChange} required style={{width:'100%', padding:'6px', marginTop:'4px'}}>

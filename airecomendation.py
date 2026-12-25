@@ -36,6 +36,12 @@ class RecommendationItem(Rank):
     description: str
     tags: list[str]
     is_available: bool = True
+    # Эти поля нужны мобильной карточке рекомендации так же, как и карточке
+    # обычного меню. Сам файл изображения не передаём в JSON — передаём URL.
+    image_url: str | None = None
+    image_width: int | None = None
+    image_height: int | None = None
+    characteristics: dict[str, str] = Field(default_factory=dict)
 
 
 class RecommendationResponse(BaseModel):
@@ -217,18 +223,43 @@ def candidates(request):
         tables = set(inspect(conn).get_table_names())
         if "dishes" not in tables:
             raise HTTPException(503, "Меню не настроено")
+        # Старые базы могут не иметь ещё добавленных media-полей. Для них
+        # подставляем NULL, чтобы рекомендации продолжали работать до миграции.
+        dish_columns = {
+            column["name"] for column in inspect(conn).get_columns("dishes")
+        }
+        def selected_column(name):
+            return name if name in dish_columns else f"NULL AS {name}"
+
         rows = conn.execute(
-            text("""
-            SELECT id, name, description, price FROM dishes
+            text(f"""
+            SELECT id, name, description, price,
+                   {selected_column('image_url')},
+                   {selected_column('image_width')},
+                   {selected_column('image_height')},
+                   {selected_column('characteristics')}
+            FROM dishes
             WHERE is_available AND price IS NOT NULL ORDER BY id
         """)
         ).mappings()
-        menu = {
-            row["id"]: dict(
-                row, description=row["description"] or "", tags=[], ingredients=[]
+        menu = {}
+        for row in rows:
+            # characteristics is stored as JSON text in the database. A broken
+            # old value must not prevent the whole recommendations endpoint
+            # from returning the other dishes.
+            try:
+                characteristics = json.loads(row["characteristics"] or "{}")
+                if not isinstance(characteristics, dict):
+                    characteristics = {}
+            except (TypeError, json.JSONDecodeError):
+                characteristics = {}
+            menu[row["id"]] = dict(
+                row,
+                description=row["description"] or "",
+                tags=[],
+                ingredients=[],
+                characteristics=characteristics,
             )
-            for row in rows
-        }
         # Separate queries avoid both a tags x ingredients product and
         # GROUP_CONCAT, which is not supported on PostgreSQL.
         for key, link, table, column in (

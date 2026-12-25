@@ -1,12 +1,16 @@
 from datetime import datetime, timedelta
-from fastapi import Header
+from fastapi import Header, UploadFile, File
+from pathlib import Path
+import shutil
+import uuid
+import json
 from sqlalchemy import text
 import secrets
 
 _report_sessions = {}
 from typing import List, Optional
 from fastapi import HTTPException, Query, APIRouter, Depends, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import hashlib
 import time
 
@@ -102,6 +106,9 @@ class DishCreate(BaseModel):
     price: float
     category_id: Optional[int] = None
     is_available: bool = True
+    image_width: Optional[int] = None
+    image_height: Optional[int] = None
+    characteristics: dict[str, str] = Field(default_factory=dict)
 
 class DishResponse(BaseModel):
     id: int
@@ -111,6 +118,10 @@ class DishResponse(BaseModel):
     category_id: Optional[int] = None
     category_name: Optional[str] = None
     is_available: bool = True
+    image_url: Optional[str] = None
+    image_width: Optional[int] = None
+    image_height: Optional[int] = None
+    characteristics: dict[str, str] = Field(default_factory=dict)
 
     class Config:
         from_attributes = True
@@ -121,6 +132,15 @@ class DishUpdate(BaseModel):
     price: Optional[float] = None
     category_id: Optional[int] = None
     is_available: Optional[bool] = None
+    image_url: Optional[str] = None
+    image_width: Optional[int] = None
+    image_height: Optional[int] = None
+    characteristics: Optional[dict[str, str]] = None
+
+class ImageSettings(BaseModel):
+    max_image_size_mb: int = Field(ge=1, le=100)
+    default_image_width: int = Field(ge=1, le=4000)
+    default_image_height: int = Field(ge=1, le=4000)
 
 class BarItemResponse(BaseModel):
     id: int
@@ -197,6 +217,14 @@ def require_superuser(authorization: str = Header("")):
         ).scalar()
     if role not in {"superuser", "admin"}:
         raise HTTPException(403, "Только для администратора")
+
+@admin_router.get("/image-settings", response_model=ImageSettings)
+async def get_image_settings():
+    return db.get_app_settings()
+
+@admin_router.put("/image-settings", response_model=ImageSettings)
+async def update_image_settings(settings: ImageSettings, _=Depends(require_superuser)):
+    return db.update_app_settings(settings.model_dump())
 
 @admin_router.post("/admins/login",
                    response_model=AdminLoginResponse,
@@ -416,6 +444,72 @@ async def delete_dish(dish_id: int):
     if not success:
         raise HTTPException(status_code=404, detail="Блюдо не найдено")
     return {"success": True, "message": f"Блюдо с ID {dish_id} удалено"}
+
+
+@admin_router.post("/dishes/{dish_id}/image", response_model=DishResponse, summary="Загрузить изображение блюда")
+async def upload_dish_image(
+    dish_id: int,
+    image: UploadFile = File(...),
+    width: Optional[int] = Query(None, ge=1, le=4000),
+    height: Optional[int] = Query(None, ge=1, le=4000),
+):
+    # В админке файл отправляется отдельным multipart-запросом после сохранения
+    # самого блюда. Поэтому здесь уже есть dish_id, к которому привязываем фото.
+    dish = db.get_dish_by_id(dish_id)
+    if not dish:
+        raise HTTPException(status_code=404, detail="Блюдо не найдено")
+    # Проверяем MIME-тип файла до записи на диск. Расширение берём из этого
+    # списка, а имя файла от пользователя не используем.
+    allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    suffix = allowed.get((image.content_type or '').lower())
+    if not suffix:
+        raise HTTPException(status_code=415, detail="Поддерживаются JPG, PNG и WEBP")
+    # Лимит и размеры читаются из БД, поэтому администратор может изменить их
+    # через интерфейс без изменения исходного кода.
+    settings = db.get_app_settings()
+    max_size = settings.get('max_image_size_mb', 10) * 1024 * 1024
+    width = width or settings.get('default_image_width', 800)
+    height = height or settings.get('default_image_height', 600)
+    # Физический файл хранится в static/uploads/dishes. FastAPI раздаёт папку
+    # static, поэтому сохранённый файл позже будет доступен по URL /static/...
+    root = Path(__file__).resolve().parent / "static" / "uploads" / "dishes"
+    root.mkdir(parents=True, exist_ok=True)
+    old_url = dish.get('image_url')
+    # UUID предотвращает совпадения имён при повторной загрузке одной картинки.
+    filename = f"dish_{dish_id}_{uuid.uuid4().hex}{suffix}"
+    target = root / filename
+    size = 0
+    try:
+        with target.open('wb') as output:
+            # Читаем файл кусками, чтобы большой файл не загружался целиком в RAM.
+            while chunk := await image.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_size:
+                    target.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=f"Изображение не должно быть больше {settings.get('max_image_size_mb', 10)} МБ")
+                output.write(chunk)
+    finally:
+        await image.close()
+    if old_url and old_url.startswith('/static/uploads/dishes/'):
+        (Path(__file__).resolve().parent / old_url.lstrip('/')).unlink(missing_ok=True)
+    # В БД сохраняется не содержимое картинки, а относительный URL и размеры.
+    # Само содержимое остаётся в static/uploads/dishes.
+    updated = db.update_dish(dish_id, {
+        'image_url': f"/static/uploads/dishes/{filename}",
+        'image_width': width,
+        'image_height': height,
+    })
+    return updated
+
+
+@admin_router.delete("/dishes/{dish_id}/image", response_model=DishResponse, summary="Удалить изображение блюда")
+async def delete_dish_image(dish_id: int):
+    dish = db.get_dish_by_id(dish_id)
+    if not dish:
+        raise HTTPException(status_code=404, detail="Блюдо не найдено")
+    if dish.get('image_url', '').startswith('/static/uploads/dishes/'):
+        (Path(__file__).resolve().parent / dish['image_url'].lstrip('/')).unlink(missing_ok=True)
+    return db.update_dish(dish_id, {'image_url': None, 'image_width': None, 'image_height': None})
 
 @admin_router.get("/bar-items", response_model=List[BarItemResponse], summary="Получить все напитки")
 async def get_all_bar_items():

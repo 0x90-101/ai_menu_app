@@ -1,4 +1,5 @@
 import sqlite3
+import json
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from fastapi import APIRouter, HTTPException
@@ -204,7 +205,18 @@ class MobileGuestHandler:
                 WHERE d.is_available
                 ORDER BY d.name
                 '''))
-                return [dict(row._mapping) for row in result.fetchall()]
+                dishes = []
+                for row in result.fetchall():
+                    dish = dict(row._mapping)
+                    if isinstance(dish.get('characteristics'), str):
+                        try:
+                            dish['characteristics'] = json.loads(dish['characteristics'] or '{}')
+                        except json.JSONDecodeError:
+                            dish['characteristics'] = {}
+                    elif dish.get('characteristics') is None:
+                        dish['characteristics'] = {}
+                    dishes.append(dish)
+                return dishes
         except Exception as e:
             print(f"Ошибка при получении блюд: {e}")
             return []

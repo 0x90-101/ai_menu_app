@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, text, inspect, MetaData
 from sqlalchemy.orm import sessionmaker
 import hashlib
 import secrets
+import json
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -69,6 +70,8 @@ class Database:
             with self.engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             self._ensure_allergies_table()
+            self._ensure_dish_details_columns()
+            self._ensure_app_settings_table()
         except Exception as e:
             raise
 
@@ -97,6 +100,73 @@ class Database:
                 ('Рыба', 'Рыба и продукты её переработки, включая рыбные соусы и бульоны.'),
                 ('Глютен', 'Злаки с глютеном: пшеница, рожь, ячмень и продукты из них.')
             """))
+
+    def _ensure_dish_details_columns(self):
+        """Add optional media/details fields to legacy databases."""
+        if not self._table_exists('dishes'):
+            return
+        definitions = {
+            # image_url — путь к файлу, image_width/image_height — заданное
+            # администратором соотношение сторон для отображения в приложении.
+            'image_url': 'TEXT',
+            'image_width': 'INTEGER',
+            'image_height': 'INTEGER',
+            'characteristics': 'TEXT',
+        }
+        existing = set(self._get_table_columns('dishes'))
+        with self.engine.begin() as conn:
+            for name, definition in definitions.items():
+                if name not in existing:
+                    conn.execute(text(f'ALTER TABLE dishes ADD COLUMN {name} {definition}'))
+
+    def _ensure_app_settings_table(self):
+        # Настройки лимита хранятся в БД, чтобы переживать перезапуск сервера.
+        id_definition = "SERIAL PRIMARY KEY" if self.engine.dialect.name == "postgresql" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        with self.engine.begin() as conn:
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    id {id_definition}, setting_key TEXT NOT NULL UNIQUE,
+                    setting_value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+            defaults = {'max_image_size_mb': '10', 'default_image_width': '800', 'default_image_height': '600'}
+            for key, value in defaults.items():
+                if self.engine.dialect.name == 'postgresql':
+                    conn.execute(text("INSERT INTO app_settings (setting_key, setting_value) VALUES (:key, :value) ON CONFLICT (setting_key) DO NOTHING"), {'key': key, 'value': value})
+                else:
+                    conn.execute(text("INSERT OR IGNORE INTO app_settings (setting_key, setting_value) VALUES (:key, :value)"), {'key': key, 'value': value})
+
+    def get_app_settings(self) -> Dict[str, int]:
+        # Значения в таблице текстовые, но для расчётов преобразуются в int.
+        with self.engine.connect() as conn:
+            rows = conn.execute(text("SELECT setting_key, setting_value FROM app_settings")).fetchall()
+        result = {}
+        for row in rows:
+            try:
+                result[row[0]] = int(row[1])
+            except (TypeError, ValueError):
+                pass
+        return result
+
+    def update_app_settings(self, values: Dict[str, int]) -> Dict[str, int]:
+        allowed = {'max_image_size_mb', 'default_image_width', 'default_image_height'}
+        with self.engine.begin() as conn:
+            for key, value in values.items():
+                if key in allowed:
+                    conn.execute(text("UPDATE app_settings SET setting_value=:value, updated_at=CURRENT_TIMESTAMP WHERE setting_key=:key"), {'key': key, 'value': str(value)})
+        return self.get_app_settings()
+
+    @staticmethod
+    def _decode_dish(dish: Dict[str, Any]) -> Dict[str, Any]:
+        value = dish.get('characteristics')
+        if isinstance(value, str):
+            try:
+                dish['characteristics'] = json.loads(value) if value else {}
+            except json.JSONDecodeError:
+                dish['characteristics'] = {}
+        elif value is None:
+            dish['characteristics'] = {}
+        return dish
 
     def get_allergies(self) -> List[Dict[str, Any]]:
         self._ensure_allergies_table()
@@ -476,6 +546,7 @@ class Database:
                 dishes = []
                 for row in result:
                     dish = dict(row._mapping)
+                    dish = self._decode_dish(dish)
                     if 'is_available' in dish:
                         dish['is_available'] = bool(dish['is_available'])
                     if 'category_id' in dish and dish['category_id']:
@@ -498,6 +569,7 @@ class Database:
                 row = result.fetchone()
                 if row:
                     dish = dict(row._mapping)
+                    dish = self._decode_dish(dish)
                     if 'is_available' in dish:
                         dish['is_available'] = bool(dish['is_available'])
                     if 'category_id' in dish and dish['category_id']:
@@ -526,6 +598,8 @@ class Database:
         try:
             if 'is_available' in dish_data:
                 dish_data['is_available'] = bool(dish_data['is_available'])
+            if isinstance(dish_data.get('characteristics'), dict):
+                dish_data['characteristics'] = json.dumps(dish_data['characteristics'], ensure_ascii=False)
             with self.engine.connect() as conn:
                 columns = self._get_table_columns('dishes')
                 filtered_data = {k: v for k, v in dish_data.items() if k in columns and v is not None}
@@ -536,7 +610,7 @@ class Database:
                 row = result.fetchone()
                 result.close()
                 conn.commit()
-                return dict(row._mapping)
+                return self._decode_dish(dict(row._mapping))
         except Exception as e:
             print(f"Ошибка при создании блюда: {e}")
             raise
@@ -547,7 +621,13 @@ class Database:
                 return None
             if 'is_available' in dish_data:
                 dish_data['is_available'] = bool(dish_data['is_available'])
-            update_data = {k: v for k, v in dish_data.items() if v is not None}
+            if isinstance(dish_data.get('characteristics'), dict):
+                dish_data['characteristics'] = json.dumps(dish_data['characteristics'], ensure_ascii=False)
+            nullable = {'image_url', 'image_width', 'image_height', 'characteristics'}
+            update_data = {
+                k: v for k, v in dish_data.items()
+                if v is not None or k in nullable
+            }
             if not update_data:
                 return self.get_dish_by_id(dish_id)
             columns = self._get_table_columns('dishes')
@@ -559,10 +639,10 @@ class Database:
             query = f"UPDATE dishes SET {', '.join(set_parts)} WHERE id = :id RETURNING *"
             with self.engine.connect() as conn:
                 result = conn.execute(text(query), params)
-                conn.commit()
-                if result.rowcount > 0:
-                    row = result.fetchone()
-                    dish = dict(row._mapping)
+                row = result.fetchone()
+                if row:
+                    conn.commit()
+                    dish = self._decode_dish(dict(row._mapping))
                     if 'category_id' in dish and dish['category_id']:
                         dish['category_name'] = self._get_category_name(dish['category_id'])
                     return dish

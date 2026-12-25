@@ -12,6 +12,8 @@ from typing import List, Optional
 import uvicorn
 from dotenv import find_dotenv, load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from fastapi.openapi.docs import get_swagger_ui_html
 from pydantic import BaseModel
 from starlette.middleware.cors import CORSMiddleware
@@ -36,6 +38,8 @@ app = FastAPI(
     description="API for restaurant service",
     docs_url=None,
 )
+Path('static/uploads/dishes').mkdir(parents=True, exist_ok=True)
+app.mount('/static', StaticFiles(directory='static'), name='static')
 
 @app.get("/docs", include_in_schema=False)
 async def custom_swagger_ui():
