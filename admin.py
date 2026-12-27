@@ -13,10 +13,14 @@ from fastapi import HTTPException, Query, APIRouter, Depends, status
 from pydantic import BaseModel, Field
 import hashlib
 import time
+import logging
 
 from storage import visitor_submissions, session_flags
 from database import db
 from integration_service import sync_onec
+from allergy_tagging import tag_dishes_for_allergy
+
+logger = logging.getLogger(__name__)
 
 # Создаем роутер для админских эндпоинтов
 admin_router = APIRouter(
@@ -602,9 +606,19 @@ async def get_all_allergies():
 @admin_router.post("/allergies", response_model=AllergyResponse, summary="Добавить аллергию", dependencies=[Depends(require_superuser)])
 async def create_allergy(allergy: AllergyCreate):
     try:
-        return db.create_allergy(allergy.model_dump())
+        data = allergy.model_dump()
+        created = db.create_allergy(data)
+        try:
+            tag_dishes_for_allergy(created["name"], created.get("description", ""))
+        except Exception:
+            # Справочник аллергий остаётся доступен, если GigaChat временно
+            # недоступен. Непроверенные блюда не попадут в рекомендации для неё.
+            logger.exception("Не удалось разметить блюда для аллергии %s", created["name"])
+        return created
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Не удалось добавить аллергию: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Не удалось проверить блюда через GigaChat: {str(e)}")
 
 @admin_router.put("/allergies/{allergy_id}", response_model=AllergyResponse, summary="Изменить аллергию", dependencies=[Depends(require_superuser)])
 async def update_allergy(allergy_id: int, allergy: AllergyUpdate):
@@ -612,11 +626,33 @@ async def update_allergy(allergy_id: int, allergy: AllergyUpdate):
         result = db.update_allergy(allergy_id, allergy.model_dump(exclude_unset=True))
         if not result:
             raise HTTPException(status_code=404, detail="Аллергия не найдена")
+        try:
+            tag_dishes_for_allergy(result["name"], result.get("description", ""))
+        except Exception:
+            logger.exception("Не удалось повторно разметить блюда для аллергии %s", result["name"])
         return result
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Не удалось изменить аллергию: {str(e)}")
+
+
+@admin_router.post("/allergies/retag-all", response_model=dict,
+                   summary="Повторно проверить все блюда для всех аллергий",
+                   dependencies=[Depends(require_superuser)])
+async def retag_all_allergies():
+    results = []
+    errors = []
+    for allergy in db.get_allergies():
+        try:
+            tagging = tag_dishes_for_allergy(
+                allergy["name"], allergy.get("description", "")
+            )
+            results.append({"allergy": allergy["name"], **tagging})
+        except Exception as exc:
+            logger.exception("Не удалось повторно разметить блюда для аллергии %s", allergy["name"])
+            errors.append({"allergy": allergy["name"], "error": str(exc)})
+    return {"results": results, "errors": errors}
 
 @admin_router.delete("/allergies/{allergy_id}", summary="Удалить аллергию", dependencies=[Depends(require_superuser)])
 async def delete_allergy(allergy_id: int):

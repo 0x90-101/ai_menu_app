@@ -97,6 +97,22 @@ class AllergyTests(unittest.TestCase):
     def test_unknown_allergy(self):
         self.assertFalse(menu.eligible(self.dish, menu.RecommendationRequest(allergies=["киви"])))
 
+    def test_custom_allergy_uses_verified_tags_without_ingredients(self):
+        safe = dict(self.dish, ingredients=[], tags=["без курица"])
+        unsafe = dict(self.dish, ingredients=[], tags=["без курица", "с курица"])
+        request = menu.RecommendationRequest(allergies=["Курица"])
+        self.assertTrue(menu.eligible(safe, request))
+        self.assertFalse(menu.eligible(unsafe, request))
+
+    def test_custom_allergy_names_use_safety_and_conflict_tags(self):
+        request = menu.RecommendationRequest(allergies=["Мясо птицы"])
+        self.assertTrue(menu.eligible(
+            dict(self.dish, ingredients=[], tags=["без мясо птицы"]), request
+        ))
+        self.assertFalse(menu.eligible(
+            dict(self.dish, ingredients=[], tags=["с мясо птицы"]), request
+        ))
+
 
 class RankingTests(unittest.TestCase):
     def rank(self, prices, budget=None):

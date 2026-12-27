@@ -19,7 +19,10 @@ def read_catalog(entity: str) -> list:
         with _lock:
             response = requests.get(
                 f"{base}/{entity}",
-                params={"$format": "json"},
+                # 1C 8.5 OData rejects the OData v3 `$format=json` query
+                # option for this publication. JSON is selected through the
+                # standard HTTP content-negotiation header instead.
+                headers={"Accept": "application/json"},
                 auth=auth,
                 timeout=(5, 20),
             )

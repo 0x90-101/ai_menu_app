@@ -1677,20 +1677,33 @@ const AllergiesTab = () => {
     load();
   };
 
+  const retagAll = async () => {
+    setError('');
+    const response = await fetch('/admin/allergies/retag-all', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.getItem('admin_token') }
+    });
+    const data = await response.json();
+    if (!response.ok) { setError(data.detail || 'Ошибка проверки блюд'); return; }
+    const checked = data.results?.reduce((sum, item) => sum + (item.checked || 0), 0) || 0;
+    const errors = data.errors?.length || 0;
+    alert(`Аллергий проверено: ${data.results?.length || 0}. Блюд проверено: ${checked}.${errors ? ` Ошибок: ${errors}.` : ''}`);
+  };
+
   return <div className="card">
     <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-      <h2>Аллергии</h2><small>Справочник для анкеты Android-приложения</small>
+      <h2>Аллергии</h2>
     </div>
     {error && <p style={{color:'crimson'}}>{error}</p>}
     <form onSubmit={save} style={{display:'grid',gap:'8px',margin:'16px 0'}}>
       <input placeholder="Название аллергии" value={form.name} onChange={e=>setForm({...form,name:e.target.value})} required />
       <textarea placeholder="Описание аллергии" rows="3" value={form.description} onChange={e=>setForm({...form,description:e.target.value})} />
-      <div><button type="submit">{editing ? 'Сохранить изменения' : 'Добавить аллергию'}</button>
-      {editing && <button type="button" onClick={()=>{setEditing(null);setForm({name:'',description:''})}} style={{background:'#6c757d'}}>Отмена</button>}</div>
+       <div><button type="submit">{editing ? 'Сохранить изменения' : 'Добавить аллергию'}</button>
+       <button type="button" onClick={retagAll}>Перепроверить все блюда</button>
+       {editing && <button type="button" onClick={()=>{setEditing(null);setForm({name:'',description:''})}} style={{background:'#6c757d'}}>Отмена</button>}</div>
     </form>
     <table><thead><tr><th>Название</th><th>Описание</th><th>Действия</th></tr></thead><tbody>
       {items.map(item=><tr key={item.id}><td><b>{item.name}</b></td><td>{item.description || '—'}</td><td>
-        <button onClick={()=>{setEditing(item);setForm({name:item.name,description:item.description || ''})}}>Изменить</button>
+         <button onClick={()=>{setEditing(item);setForm({name:item.name,description:item.description || ''})}}>Изменить</button>
         <button onClick={()=>remove(item.id)} style={{background:'#dc3545'}}>Удалить</button>
       </td></tr>)}
     </tbody></table>

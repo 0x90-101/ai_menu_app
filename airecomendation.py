@@ -193,11 +193,24 @@ def eligible(dish, request, *, demo=False):
         if restriction not in tags:
             return False
     for allergy in map(normalize, request.allergies):
-        if allergy not in ALLERGENS or not dish["ingredients"]:
+        # Для аллергий из админского справочника используется тот же контракт
+        # тегов, что и для встроенных аллергенов: GigaChat добавляет "без X".
+        built_in = allergy in ALLERGENS
+        if built_in and not dish["ingredients"]:
             return False
-        confirmation, conflicts = ALLERGENS[allergy]
+        confirmation, conflicts = ALLERGENS.get(allergy, (f"без {allergy}", ()))
         if confirmation not in tags and not (demo and demo_matches(dish, allergy)):
             return False
+        # For an allergy created in the admin panel, the tags written by the
+        # classification pass are authoritative. This also supports legacy
+        # dishes that have no rows in dish_ingredients.
+        if not built_in and (
+            f"с {allergy}" in tags
+            or any(tag.startswith(f"с {allergy} ") for tag in tags)
+        ):
+            return False
+        if not built_in:
+            continue
         # Imported descriptions end with a comma-separated list of tags.
         # Ignore only the exact absence label; keep all other conflict evidence.
         parts = re.split(r"(?:^|\|)\s*теги\s*:\s*", normalize(dish["description"]), maxsplit=1)
